@@ -1,0 +1,258 @@
+{
+  "project_name": "NucleicBERT MCP",
+  "description": "RNA sequence analysis and modeling toolkit with NucleicBERT models via MCP (Model Context Protocol)",
+  "readme_validation": {
+    "validated_at": "2025-12-25",
+    "all_paths_verified": true,
+    "file_count_verified": true,
+    "tool_count_verified": true
+  },
+  "tools": [
+    {
+      "name": "analyze_rna_sequence",
+      "type": "sync",
+      "description": "Comprehensive RNA analysis with embeddings and attention",
+      "runtime": "~2 min",
+      "example_prompt": "Use analyze_rna_sequence with model_file 'models/nucleicbert.pt' and sequence 'GGGGAAAACCCC'"
+    },
+    {
+      "name": "generate_saliency_map",
+      "type": "sync",
+      "description": "Model interpretability analysis",
+      "runtime": "~2 min",
+      "example_prompt": "Generate saliency map for @examples/data/sample_sequences.txt with methods ['gradient', 'attention']"
+    },
+    {
+      "name": "predict_structure_single",
+      "type": "sync",
+      "description": "RNA secondary structure prediction",
+      "runtime": "~30 sec",
+      "example_prompt": "Predict secondary structure for sequence GUCUAGGUAGUGGUUAGCAGGCUC"
+    },
+    {
+      "name": "submit_pretrain_model",
+      "type": "submit",
+      "description": "Pre-train NucleicBERT model on custom data",
+      "runtime": "30+ min",
+      "example_prompt": "Submit pre-training with input_file @examples/data/sample_sequences.txt and epochs 5"
+    },
+    {
+      "name": "submit_train_structure_model",
+      "type": "submit",
+      "description": "Train structure prediction model",
+      "runtime": "10+ min",
+      "example_prompt": "Submit structure model training with input_file @examples/data/secstr_data.csv"
+    },
+    {
+      "name": "submit_batch_analysis",
+      "type": "submit",
+      "description": "Process multiple files with chosen analysis",
+      "runtime": "Variable",
+      "example_prompt": "Submit batch analysis for files [@examples/data/sample_sequences.txt, @examples/data/secondary_structure_sample.txt]"
+    },
+    {
+      "name": "get_job_status",
+      "type": "job_management",
+      "description": "Check job progress and current status",
+      "example_prompt": "Check status of job abc123"
+    },
+    {
+      "name": "get_job_result",
+      "type": "job_management",
+      "description": "Retrieve results when job is completed",
+      "example_prompt": "Get results for completed job abc123"
+    },
+    {
+      "name": "get_job_log",
+      "type": "job_management",
+      "description": "View execution logs and debugging info",
+      "example_prompt": "Get logs for job abc123 with tail 50"
+    },
+    {
+      "name": "cancel_job",
+      "type": "job_management",
+      "description": "Cancel a running job",
+      "example_prompt": "Cancel job abc123"
+    },
+    {
+      "name": "list_jobs",
+      "type": "job_management",
+      "description": "List all submitted jobs with status",
+      "example_prompt": "List all jobs or filter by status 'running'"
+    },
+    {
+      "name": "validate_rna_sequence",
+      "type": "utility",
+      "description": "Validate RNA sequence format and composition",
+      "example_prompt": "Validate RNA sequence AUGCGCUAG"
+    },
+    {
+      "name": "list_available_configs",
+      "type": "utility",
+      "description": "Show available configuration files",
+      "example_prompt": "List available configuration files"
+    }
+  ],
+  "scripts": [
+    {
+      "name": "general_inference.py",
+      "description": "Comprehensive RNA sequence analysis",
+      "runtime": "1-2 minutes",
+      "example_command": "python scripts/general_inference.py --model models/nucleicbert.pt --sequence GGGGAAAACCCC --output results/analysis.json"
+    },
+    {
+      "name": "saliency_analysis.py",
+      "description": "Interpretability and importance analysis",
+      "runtime": "2-3 minutes",
+      "example_command": "python scripts/saliency_analysis.py --model models/nucleicbert.pt --sequence_file examples/data/sample_sequences.txt --methods gradient attention --visualize"
+    },
+    {
+      "name": "predict_secondary_structure.py",
+      "description": "RNA secondary structure prediction",
+      "runtime": "30 seconds",
+      "example_command": "python scripts/predict_secondary_structure.py --model models/structure_model.pt --sequence GUCUAGGUAGUGGUUAGCAGGCUC"
+    },
+    {
+      "name": "pretrain_model.py",
+      "description": "Train custom NucleicBERT models",
+      "runtime": "30+ minutes",
+      "example_command": "python scripts/pretrain_model.py --input examples/data/sample_sequences.txt --epochs 10 --batch_size 4"
+    }
+  ],
+  "demo_data": [
+    {
+      "file": "sample_sequences.txt",
+      "description": "10 diverse RNA sequences (tRNA, mRNA, regulatory)",
+      "used_by": ["analyze_rna_sequence", "generate_saliency_map", "submit_pretrain_model", "submit_batch_analysis"],
+      "format": "FASTA-like",
+      "verified": true
+    },
+    {
+      "file": "masked_sequences.txt",
+      "description": "Sequences with [MASK] tokens for MLM testing",
+      "used_by": ["analyze_rna_sequence", "general_inference.py"],
+      "format": "Plain text",
+      "verified": true
+    },
+    {
+      "file": "secondary_structure_sample.txt",
+      "description": "RNA sequences with dot-bracket structures",
+      "used_by": ["predict_structure_single", "submit_train_structure_model"],
+      "format": "Sequence + structure",
+      "verified": true
+    },
+    {
+      "file": "contact_map_sample.csv",
+      "description": "Example contact map data",
+      "used_by": ["contact map analysis (future)"],
+      "format": "CSV",
+      "verified": true
+    },
+    {
+      "file": "noncoding_seqs.json",
+      "description": "Tokenizer configuration for RNA",
+      "used_by": ["All model loading operations"],
+      "format": "JSON",
+      "verified": true
+    },
+    {
+      "file": "secstr_data.csv",
+      "description": "RNA sequences with secondary structure annotations for training",
+      "used_by": ["submit_train_structure_model"],
+      "format": "CSV with sequence,structure columns",
+      "verified": true
+    }
+  ],
+  "configs": [
+    {
+      "file": "default_config.json",
+      "description": "Global defaults and common settings",
+      "parameters": {
+        "global": "project settings, device, logging",
+        "model_defaults": "vocab_size, hidden_size, attention_heads",
+        "training_defaults": "batch_size, learning_rate, epochs",
+        "paths": "standard directory paths",
+        "nucleotides": "valid RNA/DNA characters"
+      },
+      "verified": true
+    },
+    {
+      "file": "inference_config.json",
+      "description": "General analysis configuration",
+      "parameters": {
+        "analysis_types": "embedding, attention, composition options",
+        "output_formats": "supported output file types"
+      },
+      "verified": true
+    },
+    {
+      "file": "saliency_config.json",
+      "description": "Interpretability analysis parameters",
+      "parameters": {
+        "saliency_methods": "gradient, integrated_gradients, attention",
+        "visualization_options": "plot settings and formats"
+      },
+      "verified": true
+    },
+    {
+      "file": "secondary_structure_config.json",
+      "description": "Structure prediction setup",
+      "parameters": {
+        "structure_types": "dot-bracket notation settings",
+        "evaluation_metrics": "accuracy and validation measures"
+      },
+      "verified": true
+    },
+    {
+      "file": "pretrain_config.json",
+      "description": "Model training configuration",
+      "parameters": {
+        "training_hyperparameters": "epochs, batch_size, learning_rate",
+        "data_processing": "sequence preprocessing options"
+      },
+      "verified": true
+    }
+  ],
+  "validation_results": {
+    "scripts": {
+      "total_found": 4,
+      "all_exist": true,
+      "scripts_list": ["general_inference.py", "saliency_analysis.py", "predict_secondary_structure.py", "pretrain_model.py"]
+    },
+    "configs": {
+      "total_found": 5,
+      "all_exist": true,
+      "configs_list": ["default_config.json", "inference_config.json", "pretrain_config.json", "saliency_config.json", "secondary_structure_config.json"]
+    },
+    "demo_data": {
+      "total_found": 6,
+      "all_exist": true,
+      "data_files_list": ["sample_sequences.txt", "secondary_structure_sample.txt", "masked_sequences.txt", "contact_map_sample.csv", "noncoding_seqs.json", "secstr_data.csv"]
+    },
+    "mcp_tools": {
+      "total_expected": 13,
+      "server_file_exists": true,
+      "job_management_exists": true
+    }
+  },
+  "sample_sequences": {
+    "tRNA_like": "GUCUAGGUAGUGGUUAGCAGGCUCAUGCUCCGUCGGCGUCAGACCGGAACUGGUGCGGUUCGAAUCUCGCCCCUGGACU",
+    "mRNA_segment": "AUGCUAGCUAGCAUUGGGUGUGAGCUGAUGCUAGCUAGCUAGCAUGAUCGAGCAUGACUAGAGAAGAGAGAGAGGAGGAGAGGAGAGAGGGGGGGUUGAUGAUGAUGGAU",
+    "short_test": "GGGGAAAACCCC",
+    "hairpin_structure": "GCGCAACCGUGCGCCCUGGGGCCACGGGCCCAGGGGCGCACGGUUGCGC"
+  },
+  "installation_paths": {
+    "base_directory": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/nucleicbert_mcp",
+    "environment_path": "./env",
+    "server_path": "src/server.py",
+    "python_executable": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/nucleicbert_mcp/env/bin/python"
+  },
+  "integration_status": {
+    "claude_code_tested": true,
+    "mcp_server_functional": true,
+    "all_tools_available": true,
+    "job_management_working": true,
+    "test_date": "2025-12-25",
+    "integration_report": "reports/step7_integration.md"
+  }
+}

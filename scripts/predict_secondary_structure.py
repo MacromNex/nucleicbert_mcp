@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""
+Script: predict_secondary_structure.py
+Description: Predict RNA secondary structure using fine-tuned NucleicBERT
+
+Original Use Case: examples/use_case_2_secondary_structure.py
+Dependencies Removed: Inlined dataset and model creation logic
+
+Usage:
+    python scripts/predict_secondary_structure.py --input examples/data/secstr_data.csv --output results/structures.csv
+
+Example:
+    python scripts/predict_secondary_structure.py --input examples/data/secstr_data.csv --output results/structures.csv --config configs/secstr_config.json
+"""
+
+# ==============================================================================
+# Minimal Imports (only essential packages)
+# ==============================================================================
+import argparse
+import json
+import logging
+import os
+import sys
+import pandas as pd
+from pathlib import Path
+from typing import Union, Optional, Dict, Any, List
+
+# Essential ML packages
+import torch
+import pytorch_lightning as pl
+from torch.utils.data import DataLoader, Dataset
+from transformers import PreTrainedTokenizerFast
+
+# ==============================================================================
+# Configuration (extracted from use case)
+# ==============================================================================
+DEFAULT_CONFIG = {
+    "model_config": {
+        "vocab_size": 28,
+        "hidden_size": 768,
+        "num_attention_heads": 12,
+        "num_hidden_layers": 12,
+        "intermediate_size": 3072,
+        "max_length": 600,
+        "dropout": 0.1,
+        "num_labels": 3  # '.', '(', ')'
+    },
+    "run_config": {
+        "batch_size": 4,
+        "learning_rate": 2e-5,
+        "max_epochs": 5,
+        "data_split_ratio": 0.8,
+        "num_workers": 2
+    },
+    "trainer_config": {
+        "accelerator": "cpu",
+        "devices": 1,
+        "log_every_n_steps": 100,
+        "gradient_clip_val": 1.0
+    },
+    "logging_config": {
+        "save_dir": "./outputs",
+        "name": "nucleicbert_secstr",
+        "project": "nucleicbert"
+    },
+    "tokenizer_file": "examples/data/noncoding_seqs.json"
+}
+
+# ==============================================================================
+# Inlined Utility Functions (simplified from repo)
+# ==============================================================================
+def load_tokenizer(tokenizer_path: Path) -> PreTrainedTokenizerFast:
+    """Load nucleotide tokenizer."""
+    if not tokenizer_path.exists():
+        raise FileNotFoundError(f"Tokenizer file not found: {tokenizer_path}")
+
+    return PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_path))
+
+def load_secstr_data(data_file: Union[str, Path]) -> pd.DataFrame:
+    """Load secondary structure data from CSV."""
+    data_file = Path(data_file)
+
+    if not data_file.exists():
+        raise FileNotFoundError(f"Data file not found: {data_file}")
+
+    df = pd.read_csv(data_file)
+    required_cols = ['sequence', 'structure']
+
+    if not all(col in df.columns for col in required_cols):
+        raise ValueError(f"Data file must contain columns: {required_cols}")
+
+    return df
+
+def encode_structure(structure: str) -> List[int]:
+    """Convert structure notation to label indices."""
+    structure_map = {'.': 0, '(': 1, ')': 2}
+    return [structure_map.get(char, 0) for char in structure]
+
+def decode_structure(labels: List[int]) -> str:
+    """Convert label indices to structure notation."""
+    label_map = {0: '.', 1: '(', 2: ')'}
+    return ''.join(label_map.get(label, '.') for label in labels)
+
+class SecondaryStructureDataset(Dataset):
+    """Dataset for secondary structure prediction."""
+
+    def __init__(self, data_df, tokenizer, max_length=600):
+        self.data_df = data_df.copy()
+        self.tokenizer = tokenizer
+        self.max_length = max_length
+
+    def __len__(self):
+        return len(self.data_df)
+
+    def __getitem__(self, idx):
+        row = self.data_df.iloc[idx]
+        sequence = row['sequence']
+        structure = row['structure']
+
+        # Tokenize sequence
+        encoding = self.tokenizer(
+            sequence,
+            truncation=True,
+            padding='max_length',
+            max_length=self.max_length,
+            return_tensors='pt'
+        )
+
+        input_ids = encoding['input_ids'].squeeze()
+        attention_mask = encoding['attention_mask'].squeeze()
+
+        # Encode structure labels
+        structure_labels = encode_structure(structure)
+
+        # Pad/truncate labels to match tokenized length
+        seq_length = attention_mask.sum().item()
+        padded_labels = [-100] * self.max_length  # -100 ignored in loss
+
+        for i in range(min(len(structure_labels), seq_length - 2)):  # Account for [CLS], [SEP]
+            padded_labels[i + 1] = structure_labels[i]  # Skip [CLS]
+
+        return {
+            'input_ids': input_ids,
+            'attention_mask': attention_mask,
+            'labels': torch.tensor(padded_labels, dtype=torch.long)
+        }
+
+def get_repo_modules():
+    """Lazy load repo modules to minimize startup time."""
+    repo_path = Path(__file__).parent.parent / "repo" / "NucleicBERT"
+    sys.path.insert(0, str(repo_path))
+
+    try:
+        from nucleicbert.downstream.secstrmodule import SecondaryStructure2DPredictor
+        return SecondaryStructure2DPredictor
+    except ImportError:
+        return None
+
+def create_minimal_secstr_module():
+    """Create minimal secondary structure prediction module."""
+    class MinimalSecStrModule(pl.LightningModule):
+        def __init__(self, model_config, run_config, tokenizer):
+            super().__init__()
+            self.save_hyperparameters()
+
+            # Simple BERT-based classifier
+            from transformers import BertConfig, BertForTokenClassification
+
+            config = BertConfig(
+                vocab_size=len(tokenizer),
+                hidden_size=model_config['hidden_size'],
+                num_attention_heads=model_config['num_attention_heads'],
+                num_hidden_layers=model_config['num_hidden_layers'],
+                intermediate_size=model_config['intermediate_size'],
+                max_position_embeddings=model_config['max_length'],
+                num_labels=model_config['num_labels']
+            )
+
+            self.model = BertForTokenClassification(config)
+            self.learning_rate = run_config['learning_rate']
+
+        def forward(self, input_ids, attention_mask, labels=None):
+            return self.model(input_ids, attention_mask=attention_mask, labels=labels)
+
+        def training_step(self, batch, batch_idx):
+            outputs = self(**batch)
+            loss = outputs.loss
+            self.log('train_loss', loss)
+            return loss
+
+        def validation_step(self, batch, batch_idx):
+            outputs = self(**batch)
+            loss = outputs.loss
+
+            # Calculate accuracy
+            predictions = torch.argmax(outputs.logits, dim=-1)
+            labels = batch['labels']
+            mask = labels != -100
+            correct = (predictions == labels) & mask
+            accuracy = correct.sum().float() / mask.sum().float()
+
+            self.log('val_loss', loss)
+            self.log('val_accuracy', accuracy)
+            return loss
+
+        def configure_optimizers(self):
+            return torch.optim.AdamW(self.parameters(), lr=self.learning_rate)
+
+    return MinimalSecStrModule
+
+def predict_single_structure(model, sequence, tokenizer, max_length=600):
+    """Predict structure for a single sequence."""
+    # Tokenize
+    encoding = tokenizer(
+        sequence,
+        truncation=True,
+        padding='max_length',
+        max_length=max_length,
+        return_tensors='pt'
+    )
+
+    # Predict
+    model.eval()
+    with torch.no_grad():
+        outputs = model(encoding['input_ids'], encoding['attention_mask'])
+        predictions = torch.argmax(outputs.logits, dim=-1)
+
+    # Convert to structure
+    seq_length = len(sequence)
+    predicted_labels = predictions[0][1:seq_length+1].tolist()  # Skip [CLS]
+    structure = decode_structure(predicted_labels)
+
+    return structure
+
+# ==============================================================================
+# Core Function (main logic extracted from use case)
+# ==============================================================================
+def run_predict_secondary_structure(
+    input_file: Union[str, Path],
+    output_file: Optional[Union[str, Path]] = None,
+    config: Optional[Dict[str, Any]] = None,
+    model_file: Optional[Union[str, Path]] = None,
+    predict_sequence: Optional[str] = None,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Main function for RNA secondary structure prediction.
+
+    Args:
+        input_file: Path to input CSV with sequences and structures
+        output_file: Path to save predictions (optional)
+        config: Configuration dict (uses DEFAULT_CONFIG if not provided)
+        model_file: Path to trained model for prediction
+        predict_sequence: Single sequence to predict (instead of training)
+        **kwargs: Override specific config parameters
+
+    Returns:
+        Dict containing:
+            - result: Training/prediction results
+            - output_file: Path to output file (if saved)
+            - metadata: Execution metadata
+
+    Example:
+        >>> result = run_predict_secondary_structure("data/secstr.csv", "results/pred.csv")
+        >>> print(result['output_file'])
+    """
+    # Setup
+    input_file = Path(input_file)
+    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+
+    # Setup logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger(__name__)
+
+    # Load tokenizer
+    tokenizer_path = Path(config['tokenizer_file'])
+    tokenizer = load_tokenizer(tokenizer_path)
+
+    # Single sequence prediction mode
+    if predict_sequence and model_file:
+        if not Path(model_file).exists():
+            raise FileNotFoundError(f"Model file not found: {model_file}")
+
+        # Load model
+        try:
+            SecStrModule = get_repo_modules()
+            if SecStrModule:
+                model = SecStrModule(
+                    model_config=config['model_config'],
+                    run_config=config['run_config'],
+                    tokenizer=tokenizer
+                )
+            else:
+                MinimalModule = create_minimal_secstr_module()
+                model = MinimalModule(
+                    model_config=config['model_config'],
+                    run_config=config['run_config'],
+                    tokenizer=tokenizer
+                )
+
+            # Load weights
+            checkpoint = torch.load(model_file, map_location='cpu')
+            if 'state_dict' in checkpoint:
+                model.load_state_dict(checkpoint['state_dict'], strict=False)
+            else:
+                model.load_state_dict(checkpoint, strict=False)
+
+            structure = predict_single_structure(model, predict_sequence, tokenizer)
+
+            result = {
+                "sequence": predict_sequence,
+                "predicted_structure": structure,
+                "length": len(predict_sequence)
+            }
+
+            # Save if requested
+            output_path = None
+            if output_file:
+                output_path = Path(output_file)
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+
+                result_df = pd.DataFrame([result])
+                result_df.to_csv(output_path, index=False)
+
+            return {
+                "result": result,
+                "output_file": str(output_path) if output_path else None,
+                "metadata": {
+                    "input_sequence": predict_sequence,
+                    "config": config,
+                    "model_file": str(model_file)
+                }
+            }
+
+        except Exception as e:
+            raise RuntimeError(f"Prediction failed: {e}")
+
+    # Training mode
+    if not input_file.exists():
+        raise FileNotFoundError(f"Input file not found: {input_file}")
+
+    # Load data
+    logger.info(f"Loading data from {input_file}")
+    data_df = load_secstr_data(input_file)
+    logger.info(f"Loaded {len(data_df)} sequences with structures")
+
+    # Create dataset
+    dataset = SecondaryStructureDataset(
+        data_df=data_df,
+        tokenizer=tokenizer,
+        max_length=config['model_config']['max_length']
+    )
+
+    # Split dataset
+    train_size = int(config['run_config']['data_split_ratio'] * len(dataset))
+    val_size = len(dataset) - train_size
+    train_dataset, val_dataset = torch.utils.data.random_split(dataset, [train_size, val_size])
+
+    # Create data loaders
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config['run_config']['batch_size'],
+        shuffle=True,
+        num_workers=config['run_config']['num_workers']
+    )
+
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=config['run_config']['batch_size'],
+        shuffle=False,
+        num_workers=config['run_config']['num_workers']
+    )
+
+    # Setup model
+    try:
+        SecStrModule = get_repo_modules()
+        if SecStrModule:
+            model = SecStrModule(
+                model_config=config['model_config'],
+                run_config=config['run_config'],
+                tokenizer=tokenizer
+            )
+            logger.info("Using repo SecondaryStructure2DPredictor")
+        else:
+            MinimalModule = create_minimal_secstr_module()
+            model = MinimalModule(
+                model_config=config['model_config'],
+                run_config=config['run_config'],
+                tokenizer=tokenizer
+            )
+            logger.info("Using minimal SecStr module")
+    except Exception as e:
+        logger.warning(f"Model creation failed: {e}")
+        raise
+
+    # Setup trainer
+    trainer = pl.Trainer(
+        max_epochs=config['run_config']['max_epochs'],
+        accelerator=config['trainer_config']['accelerator'],
+        devices=config['trainer_config']['devices'],
+        log_every_n_steps=config['trainer_config']['log_every_n_steps'],
+        gradient_clip_val=config['trainer_config']['gradient_clip_val']
+    )
+
+    # Train model
+    logger.info("Starting training...")
+    trainer.fit(model, train_loader, val_loader)
+
+    # Save model if requested
+    output_path = None
+    if output_file:
+        output_path = Path(output_file)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        trainer.save_checkpoint(str(output_path))
+        logger.info(f"Model saved to {output_path}")
+
+    return {
+        "result": {
+            "train_batches": len(train_loader),
+            "val_batches": len(val_loader),
+            "epochs": config['run_config']['max_epochs'],
+            "final_train_loss": trainer.logged_metrics.get('train_loss', 0),
+            "final_val_loss": trainer.logged_metrics.get('val_loss', 0),
+            "final_val_accuracy": trainer.logged_metrics.get('val_accuracy', 0)
+        },
+        "output_file": str(output_path) if output_path else None,
+        "metadata": {
+            "input_file": str(input_file),
+            "config": config,
+            "num_sequences": len(data_df),
+            "dataset_size": len(dataset)
+        }
+    }
+
+# ==============================================================================
+# CLI Interface
+# ==============================================================================
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument('--input', '-i', required=True, help='Input CSV file or sequence')
+    parser.add_argument('--output', '-o', help='Output file path')
+    parser.add_argument('--config', '-c', help='Config file (JSON)')
+    parser.add_argument('--model', '-m', help='Trained model file for prediction')
+    parser.add_argument('--predict', '-p', help='Single sequence to predict')
+    parser.add_argument('--tokenizer', help='Tokenizer file path')
+    parser.add_argument('--batch_size', type=int, help='Batch size')
+    parser.add_argument('--epochs', type=int, help='Number of epochs')
+    parser.add_argument('--learning_rate', type=float, help='Learning rate')
+    parser.add_argument('--dry_run', action='store_true', help='Setup only, no training')
+
+    args = parser.parse_args()
+
+    # Load config if provided
+    config = None
+    if args.config:
+        with open(args.config) as f:
+            config = json.load(f)
+
+    # Override config with CLI args
+    kwargs = {}
+    if args.tokenizer:
+        kwargs['tokenizer_file'] = args.tokenizer
+    if args.batch_size:
+        kwargs['run_config'] = kwargs.get('run_config', {})
+        kwargs['run_config']['batch_size'] = args.batch_size
+    if args.epochs:
+        kwargs['run_config'] = kwargs.get('run_config', {})
+        kwargs['run_config']['max_epochs'] = args.epochs
+    if args.learning_rate:
+        kwargs['run_config'] = kwargs.get('run_config', {})
+        kwargs['run_config']['learning_rate'] = args.learning_rate
+
+    # Dry run check
+    if args.dry_run:
+        print("Dry run: would train/predict with configuration:")
+        merged_config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+        print(json.dumps(merged_config, indent=2))
+        return
+
+    # Run
+    try:
+        result = run_predict_secondary_structure(
+            input_file=args.input,
+            output_file=args.output,
+            config=config,
+            model_file=args.model,
+            predict_sequence=args.predict,
+            **kwargs
+        )
+
+        if args.predict:
+            print(f"✅ Prediction completed:")
+            print(f"   Sequence:  {result['result']['sequence']}")
+            print(f"   Structure: {result['result']['predicted_structure']}")
+        else:
+            print(f"✅ Training completed: {result.get('output_file', 'Model ready')}")
+            print(f"📊 Results: {result['result']}")
+
+        return result
+    except Exception as e:
+        print(f"❌ Operation failed: {e}")
+        return None
+
+if __name__ == '__main__':
+    main()

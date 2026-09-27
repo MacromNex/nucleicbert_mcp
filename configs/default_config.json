@@ -1,0 +1,58 @@
+{
+  "_description": "Default configuration for all NucleicBERT MCP scripts",
+  "_source": "Common settings extracted from all use cases",
+
+  "global": {
+    "project_name": "nucleicbert_mcp",
+    "version": "1.0.0",
+    "tokenizer_file": "examples/data/noncoding_seqs.json",
+    "device": "cpu",
+    "logging_level": "INFO"
+  },
+
+  "model_defaults": {
+    "vocab_size": 28,
+    "hidden_size": 768,
+    "num_attention_heads": 12,
+    "num_hidden_layers": 12,
+    "intermediate_size": 3072,
+    "max_length": 1024,
+    "dropout": 0.1
+  },
+
+  "training_defaults": {
+    "batch_size": 8,
+    "learning_rate": 5e-5,
+    "max_epochs": 10,
+    "data_split_ratio": 0.8,
+    "num_workers": 2,
+    "gradient_clip_val": 1.0
+  },
+
+  "paths": {
+    "models_dir": "models",
+    "data_dir": "examples/data",
+    "outputs_dir": "outputs",
+    "configs_dir": "configs",
+    "scripts_dir": "scripts"
+  },
+
+  "nucleotides": {
+    "rna": ["A", "U", "G", "C"],
+    "dna": ["A", "T", "G", "C"],
+    "special_tokens": {
+      "mask": "[MASK]",
+      "cls": "[CLS]",
+      "sep": "[SEP]",
+      "pad": "[PAD]",
+      "unk": "[UNK]"
+    }
+  },
+
+  "file_formats": {
+    "sequences": [".txt", ".fasta", ".fa"],
+    "structures": [".csv", ".json"],
+    "models": [".pt", ".pth", ".ckpt"],
+    "configs": [".json", ".yaml", ".yml"]
+  }
+}

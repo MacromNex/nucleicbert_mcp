@@ -1,0 +1,51 @@
+{
+  "_description": "Configuration for saliency analysis with NucleicBERT",
+  "_source": "Extracted from examples/use_case_5_saliency_analysis.py",
+
+  "model_config": {
+    "vocab_size": 28,
+    "hidden_size": 768,
+    "num_attention_heads": 12,
+    "num_hidden_layers": 12,
+    "intermediate_size": 3072,
+    "max_length": 512
+  },
+
+  "analysis_config": {
+    "methods": ["gradient", "attention"],
+    "max_length": 512,
+    "device": "cpu",
+    "ig_steps": 50,
+    "gradient_method": "simple",
+    "attention_aggregation": "mean"
+  },
+
+  "tokenizer_file": "examples/data/noncoding_seqs.json",
+
+  "visualization": {
+    "generate_plots": true,
+    "plot_format": "png",
+    "plot_dpi": 150,
+    "colormap": "Reds",
+    "figure_size": [12, 6],
+    "show_values": true,
+    "max_sequence_length_for_labels": 50
+  },
+
+  "methods": {
+    "gradient": {
+      "enabled": true,
+      "target_class": null
+    },
+    "integrated_gradients": {
+      "enabled": false,
+      "steps": 50,
+      "baseline": "zeros"
+    },
+    "attention": {
+      "enabled": true,
+      "layers": "all",
+      "heads": "average"
+    }
+  }
+}

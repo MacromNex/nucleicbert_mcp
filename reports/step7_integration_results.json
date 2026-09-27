@@ -1,0 +1,45 @@
+{
+  "test_date": "2025-12-25T18:37:20.239707",
+  "server_path": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/nucleicbert_mcp/src/server.py",
+  "test_data_dir": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/nucleicbert_mcp/examples/data",
+  "tests": {
+    "server_startup": {
+      "status": "failed",
+      "timestamp": "2025-12-25T18:37:20.267669",
+      "details": {
+        "error": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nModuleNotFoundError: No module named 'src.server'\n",
+        "stage": "import"
+      }
+    },
+    "claude_mcp_registration": {
+      "status": "passed",
+      "timestamp": "2025-12-25T18:37:22.294722",
+      "details": {
+        "status": "registered and connected",
+        "output": "Checking MCP server health...\n\nNucleicBERT: /home/xux/miniforge3/envs/nucleic-mcp/bin/python /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/nucleicbert_mcp/src/server.py - \u2713 Connected"
+      }
+    },
+    "file_accessibility": {
+      "status": "passed",
+      "timestamp": "2025-12-25T18:37:22.295011",
+      "details": {
+        "accessible_files": [
+          "sample_sequences.txt",
+          "secondary_structure_sample.txt",
+          "masked_sequences.txt"
+        ],
+        "missing_files": [],
+        "test_data_dir": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/nucleicbert_mcp/examples/data"
+      }
+    }
+  },
+  "issues": [
+    "CRITICAL: Server Startup failed - this blocks further testing"
+  ],
+  "summary": {
+    "total_tests": 3,
+    "passed": 2,
+    "failed": 1,
+    "pass_rate": "66.7%"
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "_description": "Configuration for general inference with NucleicBERT",
+  "_source": "Extracted from examples/use_case_4_general_inference.py",
+
+  "model_config": {
+    "vocab_size": 28,
+    "hidden_size": 768,
+    "num_attention_heads": 12,
+    "num_hidden_layers": 12,
+    "intermediate_size": 3072,
+    "max_length": 1024
+  },
+
+  "inference_config": {
+    "max_length": 1024,
+    "device": "cpu",
+    "top_k": 5,
+    "layer": -1,
+    "batch_size": 1,
+    "include_embeddings": true,
+    "include_attention": true,
+    "include_composition": true
+  },
+
+  "tokenizer_file": "examples/data/noncoding_seqs.json",
+
+  "output": {
+    "format": "json",
+    "include_metadata": true,
+    "save_visualizations": false,
+    "visualization_format": "png"
+  },
+
+  "nucleotides": ["A", "U", "G", "C"]
+}

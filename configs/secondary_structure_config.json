@@ -1,0 +1,45 @@
+{
+  "_description": "Configuration for RNA secondary structure prediction",
+  "_source": "Extracted from examples/use_case_2_secondary_structure.py",
+
+  "model_config": {
+    "vocab_size": 28,
+    "hidden_size": 768,
+    "num_attention_heads": 12,
+    "num_hidden_layers": 12,
+    "intermediate_size": 3072,
+    "max_length": 600,
+    "dropout": 0.1,
+    "num_labels": 3
+  },
+
+  "run_config": {
+    "batch_size": 4,
+    "learning_rate": 2e-5,
+    "max_epochs": 5,
+    "data_split_ratio": 0.8,
+    "num_workers": 2
+  },
+
+  "trainer_config": {
+    "accelerator": "cpu",
+    "devices": 1,
+    "log_every_n_steps": 100,
+    "gradient_clip_val": 1.0
+  },
+
+  "logging_config": {
+    "save_dir": "./outputs/secondary_structure",
+    "name": "nucleicbert_secstr",
+    "project": "nucleicbert"
+  },
+
+  "tokenizer_file": "examples/data/noncoding_seqs.json",
+
+  "structure_labels": {
+    "unpaired": ".",
+    "paired_open": "(",
+    "paired_close": ")",
+    "label_map": {".": 0, "(": 1, ")": 2}
+  }
+}
