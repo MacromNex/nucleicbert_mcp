@@ -1,4 +1,6 @@
 import importlib
+import os
+import subprocess
 import sys
 import time
 import types
@@ -149,3 +151,54 @@ def test_successful_exit_without_result_artifact_is_failed(tmp_path, monkeypatch
 
     assert status["status"] == "failed"
     assert "output" in status["error"].lower()
+
+
+@pytest.mark.parametrize(
+    "script,args",
+    [
+        (
+            "general_inference.py",
+            ["--model", "/data1024/missing.pt", "--sequence", "AUGC"],
+        ),
+        (
+            "saliency_analysis.py",
+            ["--model", "/data1024/missing.pt", "--sequence", "AUGC"],
+        ),
+        (
+            "predict_secondary_structure.py",
+            [
+                "--input",
+                "examples/data/secstr_data.csv",
+                "--predict",
+                "AUGC",
+                "--model",
+                "/data1024/missing.pt",
+            ],
+        ),
+        (
+            "pretrain_model.py",
+            ["--input", "/data1024/missing.txt"],
+        ),
+    ],
+)
+def test_cli_operational_failure_has_nonzero_exit(script, args, tmp_path):
+    project = Path(__file__).parents[1]
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(project)
+    environment["MPLCONFIGDIR"] = "/data1024/macromnex/cache/matplotlib"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(project / "scripts" / script),
+            *args,
+            "--output",
+            str(tmp_path / "unused.out"),
+        ],
+        cwd=project,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode != 0

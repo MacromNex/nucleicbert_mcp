@@ -379,7 +379,7 @@ def main():
         merged_config = merge_configs(DEFAULT_CONFIG, config or {})
         merged_config = merge_configs(merged_config, kwargs)
         print(json.dumps(merged_config, indent=2))
-        return
+        return 0
 
     # Run
     try:
@@ -392,10 +392,10 @@ def main():
 
         print(f"✅ Training completed: {result.get('output_file', 'Model ready')}")
         print(f"📊 Results: {result['result']}")
-        return result
+        return 0
     except Exception as e:
         print(f"❌ Training failed: {e}")
-        return None
+        return 1
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

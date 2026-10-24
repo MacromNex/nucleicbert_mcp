@@ -498,10 +498,10 @@ def main():
         if result['output_file']:
             print(f"💾 Results saved to: {result['output_file']}")
 
-        return result
+        return 0
     except Exception as e:
         print(f"❌ Analysis failed: {e}")
-        return None
+        return 1
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
