@@ -30,6 +30,8 @@ import pytorch_lightning as pl
 from torch.utils.data import DataLoader, Dataset
 from transformers import PreTrainedTokenizerFast
 
+from lib.model_config import load_tokenizer
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
@@ -91,13 +93,6 @@ def load_input_lines(data_path: Union[str, Path]) -> list:
                         sequences.append(line.upper().replace('T', 'U'))
 
     return sequences
-
-def load_tokenizer(tokenizer_path: Path) -> PreTrainedTokenizerFast:
-    """Load nucleotide tokenizer."""
-    if not tokenizer_path.exists():
-        raise FileNotFoundError(f"Tokenizer file not found: {tokenizer_path}")
-
-    return PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_path))
 
 class SimpleRNADataset(Dataset):
     """Simplified RNA dataset for masked language modeling."""

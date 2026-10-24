@@ -30,18 +30,17 @@ from transformers import PreTrainedTokenizerFast
 import matplotlib.pyplot as plt
 import seaborn as sns
 
+from lib.model_config import (
+    NUCLEICBERT_MODEL_CONFIG,
+    load_tokenizer,
+    resolve_upstream_repo,
+)
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "model_config": {
-        "vocab_size": 28,
-        "hidden_size": 768,
-        "num_attention_heads": 12,
-        "num_hidden_layers": 12,
-        "intermediate_size": 3072,
-        "max_length": 1024
-    },
+    "model_config": dict(NUCLEICBERT_MODEL_CONFIG),
     "inference_config": {
         "max_length": 1024,
         "device": "cpu",
@@ -50,16 +49,6 @@ DEFAULT_CONFIG = {
     },
     "tokenizer_file": "examples/data/noncoding_seqs.json"
 }
-
-# ==============================================================================
-# Inlined Utility Functions (simplified from repo)
-# ==============================================================================
-def load_tokenizer(tokenizer_path: Path) -> PreTrainedTokenizerFast:
-    """Load nucleotide tokenizer."""
-    if not tokenizer_path.exists():
-        raise FileNotFoundError(f"Tokenizer file not found: {tokenizer_path}")
-
-    return PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_path))
 
 def get_nucleotide_composition(sequence: str) -> Dict[str, Dict[str, float]]:
     """Calculate nucleotide composition."""
@@ -72,44 +61,29 @@ def get_nucleotide_composition(sequence: str) -> Dict[str, Dict[str, float]]:
         }
     return composition
 
-def create_minimal_bert():
-    """Create minimal BERT model for inference."""
-    from transformers import BertConfig, BertModel
-
-    config = BertConfig(
-        vocab_size=DEFAULT_CONFIG['model_config']['vocab_size'],
-        hidden_size=DEFAULT_CONFIG['model_config']['hidden_size'],
-        num_attention_heads=DEFAULT_CONFIG['model_config']['num_attention_heads'],
-        num_hidden_layers=DEFAULT_CONFIG['model_config']['num_hidden_layers'],
-        intermediate_size=DEFAULT_CONFIG['model_config']['intermediate_size'],
-        max_position_embeddings=DEFAULT_CONFIG['model_config']['max_length']
-    )
-
-    return BertModel(config)
-
 def load_nucleicbert_model(model_path: Path, device: str = 'cpu'):
     """Load NucleicBERT model."""
     if not model_path.exists():
         raise FileNotFoundError(f"Model file not found: {model_path}")
 
-    # Try to load repo model first
+    import sys
+
+    repo_path = resolve_upstream_repo()
+    sys.path.insert(0, str(repo_path))
     try:
-        import sys
-        repo_path = Path(__file__).parent.parent / "repo" / "NucleicBERT"
-        sys.path.insert(0, str(repo_path))
-
         from nucleicbert.models.bert import BERT, NB_CONFIG
-        model = BERT(NB_CONFIG)
-    except ImportError:
-        # Fallback to minimal BERT
-        model = create_minimal_bert()
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Unable to import the NucleicBERT implementation from {repo_path}"
+        ) from exc
 
-    # Load checkpoint
-    checkpoint = torch.load(model_path, map_location=device)
+    model = BERT(**NB_CONFIG)
+    checkpoint = torch.load(model_path, map_location=device, weights_only=True)
     if 'state_dict' in checkpoint:
-        model.load_state_dict(checkpoint['state_dict'], strict=False)
+        state_dict = checkpoint['state_dict']
     else:
-        model.load_state_dict(checkpoint, strict=False)
+        state_dict = checkpoint
+    model.load_state_dict(state_dict, strict=True)
 
     model.to(device)
     model.eval()
@@ -141,15 +115,15 @@ class NucleicBERTInference:
         encoded = self.tokenize_sequence(sequence)
 
         with torch.no_grad():
-            # Check if model supports output_hidden_states
-            try:
+            if hasattr(self.model, "encoder"):
+                _, _, hidden_states = self.model.encoder(
+                    encoded["input_ids"], need_weights=False
+                )
+                embeddings = hidden_states[layer].squeeze(1)[0]
+            else:
                 outputs = self.model(**encoded, output_hidden_states=True)
                 hidden_states = outputs.hidden_states
                 embeddings = hidden_states[layer][0]  # Remove batch dimension
-            except:
-                # Fallback: use last hidden state
-                outputs = self.model(**encoded)
-                embeddings = outputs.last_hidden_state[0]
 
             # Only return embeddings for actual sequence tokens
             seq_length = encoded['attention_mask'].sum().item()
@@ -162,7 +136,15 @@ class NucleicBERTInference:
         encoded = self.tokenize_sequence(sequence)
 
         with torch.no_grad():
-            try:
+            if hasattr(self.model, "encoder"):
+                _, attention_weights, _ = self.model.encoder(
+                    encoded["input_ids"], need_weights=True
+                )
+                if not attention_weights:
+                    return None
+                last_layer_attention = attention_weights[-1].squeeze(1)[0]
+                attention_weights = last_layer_attention.mean(dim=0)
+            else:
                 outputs = self.model(**encoded, output_attentions=True)
                 attentions = outputs.attentions
 
@@ -170,14 +152,11 @@ class NucleicBERTInference:
                 last_layer_attention = attentions[-1][0]  # Remove batch dimension
                 attention_weights = last_layer_attention.mean(dim=0)  # Average heads
 
-                # Only return attention for actual sequence tokens
-                seq_length = encoded['attention_mask'].sum().item()
-                attention_weights = attention_weights[:seq_length, :seq_length]
+            # Only return attention for actual sequence tokens
+            seq_length = encoded['attention_mask'].sum().item()
+            attention_weights = attention_weights[:seq_length, :seq_length]
 
-                return attention_weights.cpu().numpy()
-            except:
-                # Model doesn't support attention outputs
-                return None
+            return attention_weights.cpu().numpy()
 
     def predict_masked_tokens(self, sequence_with_mask: str, top_k: int = 5) -> List[Dict[str, Any]]:
         """Predict tokens for masked positions."""

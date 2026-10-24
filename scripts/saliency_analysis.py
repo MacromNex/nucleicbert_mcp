@@ -31,6 +31,8 @@ from transformers import PreTrainedTokenizerFast
 import matplotlib.pyplot as plt
 import seaborn as sns
 
+from lib.model_config import load_tokenizer
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
@@ -55,13 +57,6 @@ DEFAULT_CONFIG = {
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
 # ==============================================================================
-def load_tokenizer(tokenizer_path: Path) -> PreTrainedTokenizerFast:
-    """Load nucleotide tokenizer."""
-    if not tokenizer_path.exists():
-        raise FileNotFoundError(f"Tokenizer file not found: {tokenizer_path}")
-
-    return PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_path))
-
 def create_minimal_bert():
     """Create minimal BERT model for saliency analysis."""
     from transformers import BertConfig, BertModel

@@ -31,6 +31,8 @@ import pytorch_lightning as pl
 from torch.utils.data import DataLoader, Dataset
 from transformers import PreTrainedTokenizerFast
 
+from lib.model_config import load_tokenizer
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
@@ -69,13 +71,6 @@ DEFAULT_CONFIG = {
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
 # ==============================================================================
-def load_tokenizer(tokenizer_path: Path) -> PreTrainedTokenizerFast:
-    """Load nucleotide tokenizer."""
-    if not tokenizer_path.exists():
-        raise FileNotFoundError(f"Tokenizer file not found: {tokenizer_path}")
-
-    return PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_path))
-
 def load_secstr_data(data_file: Union[str, Path]) -> pd.DataFrame:
     """Load secondary structure data from CSV."""
     data_file = Path(data_file)

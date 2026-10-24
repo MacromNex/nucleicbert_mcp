@@ -243,6 +243,7 @@ def predict_structure_single(
         from predict_secondary_structure import run_predict_secondary_structure
 
         result = run_predict_secondary_structure(
+            input_file=sequence,
             predict_sequence=sequence,
             model_file=model_file,
             output_file=output_file

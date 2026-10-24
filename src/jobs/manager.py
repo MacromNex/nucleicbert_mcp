@@ -125,14 +125,24 @@ class JobManager:
 
                     process.wait()
 
-                # Update status
+                # A successful exit is not sufficient evidence of a valid result.
                 with self._lock:
                     metadata = self._load_metadata(job_id)
-                    if process.returncode == 0:
+                    output_file = job_dir / "output.json"
+                    if (
+                        process.returncode == 0
+                        and output_file.is_file()
+                        and output_file.stat().st_size > 0
+                    ):
                         metadata["status"] = JobStatus.COMPLETED.value
                     else:
                         metadata["status"] = JobStatus.FAILED.value
-                        metadata["error"] = f"Process exited with code {process.returncode}"
+                        if process.returncode != 0:
+                            metadata["error"] = (
+                                f"Process exited with code {process.returncode}"
+                            )
+                        else:
+                            metadata["error"] = "Result output file not found or empty"
 
                     metadata["completed_at"] = datetime.now().isoformat()
                     self._save_metadata(job_id, metadata)
