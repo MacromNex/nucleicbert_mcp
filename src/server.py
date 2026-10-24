@@ -293,17 +293,22 @@ def submit_pretrain_model(
     """
     script_path = str(SCRIPTS_DIR / "pretrain_model.py")
 
-    return job_manager.submit_job(
-        script_path=script_path,
-        args={
-            "input": input_file,
-            "epochs": epochs,
-            "batch_size": batch_size,
-            "learning_rate": learning_rate,
-            "output": output_dir
-        },
-        job_name=job_name or f"pretrain_{epochs}epochs"
-    )
+    try:
+        return job_manager.submit_job(
+            script_path=script_path,
+            args={
+                "input": input_file,
+                "epochs": epochs,
+                "batch_size": batch_size,
+                "learning_rate": learning_rate,
+            },
+            job_name=job_name or f"pretrain_{epochs}epochs",
+            output_name="model.ckpt",
+            result_kind="checkpoint",
+            output_dir=output_dir,
+        )
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc)}
 
 @mcp.tool()
 def submit_train_structure_model(
@@ -334,17 +339,22 @@ def submit_train_structure_model(
     """
     script_path = str(SCRIPTS_DIR / "predict_secondary_structure.py")
 
-    return job_manager.submit_job(
-        script_path=script_path,
-        args={
-            "input": input_file,
-            "epochs": epochs,
-            "batch_size": batch_size,
-            "learning_rate": learning_rate,
-            "output_dir": output_dir
-        },
-        job_name=job_name or f"structure_training_{epochs}epochs"
-    )
+    try:
+        return job_manager.submit_job(
+            script_path=script_path,
+            args={
+                "input": input_file,
+                "epochs": epochs,
+                "batch_size": batch_size,
+                "learning_rate": learning_rate,
+            },
+            job_name=job_name or f"structure_training_{epochs}epochs",
+            output_name="model.ckpt",
+            result_kind="checkpoint",
+            output_dir=output_dir,
+        )
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc)}
 
 @mcp.tool()
 def submit_batch_analysis(
@@ -375,32 +385,28 @@ def submit_batch_analysis(
         Dictionary with job_id for tracking the batch job.
         Results will include analysis for all input files.
     """
-    if analysis_type == "general":
-        script_path = str(SCRIPTS_DIR / "general_inference.py")
-        args = {
-            "model_file": model_file,
-            "sequence_files": ",".join(input_files),
-            "output_dir": output_dir
-        }
-        if include_saliency:
-            args["include_saliency"] = True
-    elif analysis_type == "saliency":
-        script_path = str(SCRIPTS_DIR / "saliency_analysis.py")
-        args = {
-            "model_file": model_file,
-            "sequence_files": ",".join(input_files),
-            "output_dir": output_dir,
-            "methods": "gradient,attention",
-            "visualize": True
-        }
-    else:
+    if analysis_type not in {"general", "saliency"}:
         return {"status": "error", "error": f"Unknown analysis type: {analysis_type}"}
 
-    return job_manager.submit_job(
-        script_path=script_path,
-        args=args,
-        job_name=job_name or f"batch_{analysis_type}_{len(input_files)}_files"
-    )
+    script_path = str(SCRIPTS_DIR / "batch_analysis.py")
+    args = {
+        "model": model_file,
+        "sequence_files": list(input_files),
+        "analysis_type": analysis_type,
+    }
+    if include_saliency and analysis_type == "general":
+        args["include_saliency"] = True
+    try:
+        return job_manager.submit_job(
+            script_path=script_path,
+            args=args,
+            job_name=job_name or f"batch_{analysis_type}_{len(input_files)}_files",
+            output_name="output.json",
+            result_kind="json",
+            output_dir=output_dir,
+        )
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc)}
 
 # ==============================================================================
 # Utility Tools
