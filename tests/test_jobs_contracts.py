@@ -114,7 +114,14 @@ def test_restart_reconciles_running_job(tmp_path, monkeypatch):
     script.write_text("import time\ntime.sleep(30)\n")
     first = JobManager(tmp_path / "jobs")
     submitted = first.submit_job(str(script), {}, job_name="restart")
-    running = _wait_for_status(first, submitted["job_id"], {"running"})
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        running = first.get_job_status(submitted["job_id"])
+        if running.get("status") == "running" and running.get("pid"):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError(f"job did not expose a running PID: {running}")
     pid = running["pid"]
 
     try:

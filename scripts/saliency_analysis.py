@@ -34,6 +34,7 @@ import seaborn as sns
 from lib.model_config import NUCLEICBERT_MODEL_CONFIG, load_tokenizer
 from lib.io import load_sequences
 from lib.utils import merge_configs
+from general_inference import load_nucleicbert_model
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -52,50 +53,6 @@ DEFAULT_CONFIG = {
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
 # ==============================================================================
-def create_minimal_bert():
-    """Create minimal BERT model for saliency analysis."""
-    from transformers import BertConfig, BertModel
-
-    config = BertConfig(
-        vocab_size=DEFAULT_CONFIG['model_config']['vocab_size'],
-        hidden_size=DEFAULT_CONFIG['model_config']['hidden_size'],
-        num_attention_heads=DEFAULT_CONFIG['model_config']['num_attention_heads'],
-        num_hidden_layers=DEFAULT_CONFIG['model_config']['num_hidden_layers'],
-        intermediate_size=DEFAULT_CONFIG['model_config']['intermediate_size'],
-        max_position_embeddings=DEFAULT_CONFIG['model_config']['max_length']
-    )
-
-    return BertModel(config)
-
-def load_nucleicbert_model(model_path: Path, device: str = 'cpu'):
-    """Load NucleicBERT model for saliency analysis."""
-    if not model_path.exists():
-        raise FileNotFoundError(f"Model file not found: {model_path}")
-
-    # Try to load repo model first
-    try:
-        import sys
-        repo_path = Path(__file__).parent.parent / "repo" / "NucleicBERT"
-        sys.path.insert(0, str(repo_path))
-
-        from nucleicbert.models.bert import BERT, NB_CONFIG
-        model = BERT(NB_CONFIG)
-    except ImportError:
-        # Fallback to minimal BERT
-        model = create_minimal_bert()
-
-    # Load checkpoint
-    checkpoint = torch.load(model_path, map_location=device)
-    if 'state_dict' in checkpoint:
-        model.load_state_dict(checkpoint['state_dict'], strict=False)
-    else:
-        model.load_state_dict(checkpoint, strict=False)
-
-    model.to(device)
-    model.eval()
-
-    return model
-
 class SaliencyAnalyzer:
     """Saliency analysis for NucleicBERT models."""
 
@@ -121,115 +78,74 @@ class SaliencyAnalyzer:
         encoded = self.tokenize_sequence(sequence)
         input_ids = encoded['input_ids']
         attention_mask = encoded['attention_mask']
-
-        # Enable gradients for input embeddings
-        embeddings = self.model.embeddings.word_embeddings(input_ids)
-        embeddings.requires_grad_(True)
-
-        # Forward pass through the model with custom embeddings
-        # This is a simplified version - real implementation depends on model structure
-        try:
-            if hasattr(self.model, 'encoder'):
-                # BERT-style model
-                extended_attention_mask = self.model.get_extended_attention_mask(
-                    attention_mask, input_ids.shape, self.device
-                )
-                encoder_outputs = self.model.encoder(
-                    embeddings,
-                    attention_mask=extended_attention_mask
-                )
-                sequence_output = encoder_outputs[0]
-            else:
-                # Simple forward pass
-                sequence_output = embeddings
-
-            # Get prediction (simplified - using mean pooling)
-            pooled_output = sequence_output.mean(dim=1)
-
-            # Compute scalar output for gradient computation
-            if target_class is not None:
-                target_score = pooled_output[:, target_class].sum()
-            else:
-                target_score = pooled_output.norm()
-
-            # Compute gradients
-            target_score.backward()
-
-            # Get gradients and compute importance scores
-            gradients = embeddings.grad
-            saliency_scores = gradients.norm(dim=-1).squeeze()
-
-            # Get sequence length
-            seq_length = attention_mask.sum().item()
-            saliency_scores = saliency_scores[:seq_length]
-
-            return saliency_scores.cpu().numpy()
-
-        except Exception as e:
-            # Fallback: use simple input gradient
-            input_ids.requires_grad_(True)
-
-            outputs = self.model(input_ids, attention_mask=attention_mask)
-            if hasattr(outputs, 'last_hidden_state'):
-                target = outputs.last_hidden_state.mean()
-            else:
-                target = outputs[0].mean()  # First output
-
-            target.backward()
-
-            gradients = input_ids.grad.abs()
-            seq_length = attention_mask.sum().item()
-
-            return gradients[0, :seq_length].cpu().numpy()
+        token_probabilities = self._token_probabilities(input_ids)
+        token_probabilities.requires_grad_(True)
+        sequence_output = self._forward_token_probabilities(
+            token_probabilities, attention_mask
+        )
+        target_score = self._score(sequence_output, target_class)
+        gradients = torch.autograd.grad(target_score, token_probabilities)[0]
+        scores = gradients.abs().sum(dim=-1)[0]
+        seq_length = int(attention_mask.sum().item())
+        return scores[:seq_length].detach().cpu().numpy()
 
     def integrated_gradients(self, sequence: str, baseline: Optional[torch.Tensor] = None, steps: int = 50) -> np.ndarray:
-        """Compute integrated gradients saliency (simplified version)."""
+        """Compute integrated gradients over differentiable token probabilities."""
         encoded = self.tokenize_sequence(sequence)
         input_ids = encoded['input_ids']
         attention_mask = encoded['attention_mask']
 
         if baseline is None:
             baseline = torch.zeros_like(input_ids)
-
-        # Generate interpolated inputs
-        alphas = torch.linspace(0, 1, steps).to(self.device)
+        input_probabilities = self._token_probabilities(input_ids)
+        baseline_probabilities = self._token_probabilities(baseline)
+        alphas = torch.linspace(0.0, 1.0, steps, device=self.device)
         gradients = []
-
         for alpha in alphas:
-            # Linear interpolation
-            interpolated_input = baseline + alpha * (input_ids - baseline)
-            interpolated_input = interpolated_input.round().long()
-            interpolated_input.requires_grad_(True)
+            interpolated = baseline_probabilities + alpha * (
+                input_probabilities - baseline_probabilities
+            )
+            interpolated.requires_grad_(True)
+            sequence_output = self._forward_token_probabilities(
+                interpolated, attention_mask
+            )
+            score = self._score(sequence_output)
+            gradients.append(torch.autograd.grad(score, interpolated)[0])
 
-            try:
-                outputs = self.model(interpolated_input, attention_mask=attention_mask)
-                if hasattr(outputs, 'last_hidden_state'):
-                    score = outputs.last_hidden_state.mean()
-                else:
-                    score = outputs[0].mean()
-
-                score.backward()
-                gradients.append(interpolated_input.grad.clone())
-
-                if interpolated_input.grad is not None:
-                    interpolated_input.grad.zero_()
-
-            except Exception:
-                # Skip this step if there's an error
-                continue
-
-        if not gradients:
-            # Fallback to simple gradient
-            return self.gradient_saliency(sequence)
-
-        # Average gradients and compute integrated gradients
         avg_gradients = torch.stack(gradients).mean(dim=0)
-        integrated_grads = (input_ids - baseline) * avg_gradients
+        integrated_grads = (input_probabilities - baseline_probabilities) * avg_gradients
+        scores = integrated_grads.abs().sum(dim=-1)[0]
+        seq_length = int(attention_mask.sum().item())
+        return scores[:seq_length].detach().cpu().numpy()
 
-        seq_length = attention_mask.sum().item()
-        saliency_scores = integrated_grads[0, :seq_length].abs()
+    def _token_probabilities(self, input_ids: torch.Tensor) -> torch.Tensor:
+        vocab_size = self.model.encoder.embedding.token.num_embeddings
+        return F.one_hot(input_ids, num_classes=vocab_size).float()
 
-        return saliency_scores.cpu().numpy()
+    def _forward_token_probabilities(
+        self, probabilities: torch.Tensor, attention_mask: torch.Tensor
+    ) -> torch.Tensor:
+        embedding = self.model.encoder.embedding
+        embedded = probabilities @ embedding.token.weight
+        embedded = embedding.position(embedded)
+        embedded = embedding.dropout(embedded)
+        # Official BERTEncoder derives its mask from input IDs; batch size is
+        # one and [PAD] is token 0.
+        padding = torch.ones(
+            (attention_mask.shape[0], attention_mask.shape[1], 1),
+            device=attention_mask.device,
+        )
+        padding = padding * attention_mask.unsqueeze(-1).float()
+        sequence_output, _, _ = self.model.encoder.encoder_forward(
+            embedded, padding, need_weights=False
+        )
+        return sequence_output
+
+    @staticmethod
+    def _score(sequence_output: torch.Tensor, target_class: Optional[int] = None):
+        if target_class is not None:
+            return sequence_output[..., target_class].mean()
+        return sequence_output.mean()
 
     def attention_analysis(self, sequence: str) -> tuple:
         """Extract and analyze attention patterns."""
@@ -238,11 +154,18 @@ class SaliencyAnalyzer:
         attention_mask = encoded['attention_mask']
 
         with torch.no_grad():
-            try:
-                outputs = self.model(input_ids, attention_mask=attention_mask, output_attentions=True)
+            if hasattr(self.model, "encoder"):
+                _, attentions, _ = self.model.encoder(
+                    input_ids, need_weights=True
+                )
+            else:
+                outputs = self.model(
+                    input_ids,
+                    attention_mask=attention_mask,
+                    output_attentions=True,
+                )
                 attentions = outputs.attentions
-            except:
-                # Model doesn't support attention outputs
+            if not attentions:
                 return {}, np.array([])
 
         seq_length = attention_mask.sum().item()
@@ -251,13 +174,18 @@ class SaliencyAnalyzer:
         attention_data = {}
         for i, layer_attention in enumerate(attentions):
             # Average across attention heads
+            if layer_attention.ndim == 5:
+                layer_attention = layer_attention.squeeze(1)
             avg_attention = layer_attention[0].mean(dim=0)
             avg_attention = avg_attention[:seq_length, :seq_length]
             attention_data[f'layer_{i}'] = avg_attention.cpu().numpy()
 
         # Compute attention scores (sum of attention received by each token)
         if attentions:
-            last_layer_attention = attentions[-1][0].mean(dim=0)
+            last_layer_attention = attentions[-1]
+            if last_layer_attention.ndim == 5:
+                last_layer_attention = last_layer_attention.squeeze(1)
+            last_layer_attention = last_layer_attention[0].mean(dim=0)
             attention_scores = last_layer_attention.sum(dim=0)[:seq_length]
             attention_scores = attention_scores.cpu().numpy()
         else:
