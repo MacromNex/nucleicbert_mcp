@@ -1,0 +1,16 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+fastmcp==2.14.1
+mcp==1.30.0
+pydantic-settings==2.15.0
+loguru==0.7.3
+torch==2.14.1+cpu
+transformers==5.20.2
+pytorch-lightning==2.6.6
+torchmetrics==1.9.0
+numpy==1.26.4
+pandas==2.3.3
+scipy==1.15.3
+scikit-learn==1.7.2
+matplotlib==3.10.9
+seaborn==0.13.2
+PyYAML==6.0.3
