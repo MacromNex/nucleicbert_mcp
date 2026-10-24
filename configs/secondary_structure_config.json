@@ -3,22 +3,27 @@
   "_source": "Extracted from examples/use_case_2_secondary_structure.py",
 
   "model_config": {
-    "vocab_size": 28,
-    "hidden_size": 768,
-    "num_attention_heads": 12,
-    "num_hidden_layers": 12,
-    "intermediate_size": 3072,
-    "max_length": 600,
+    "vocab_size": 25,
+    "hidden_size": 1024,
+    "num_attention_heads": 32,
+    "num_hidden_layers": 32,
+    "max_length": 1024,
     "dropout": 0.1,
+    "position_embedding": "learned",
     "num_labels": 3
   },
 
   "run_config": {
     "batch_size": 4,
     "learning_rate": 2e-5,
+    "lr": 2e-5,
     "max_epochs": 5,
     "data_split_ratio": 0.8,
-    "num_workers": 2
+    "num_workers": 2,
+    "weight_decay": 0.0,
+    "use_scheduler": false,
+    "internal_logs_freq": 1,
+    "pretrained_path": null
   },
 
   "trainer_config": {

@@ -33,6 +33,12 @@ def validate_sequence(sequence: str, allow_ambiguous: bool = False) -> bool:
 
     return all(nuc in valid_nucleotides for nuc in sequence.upper())
 
+
+def normalize_sequence(sequence: str) -> str:
+    """Normalize case and DNA thymine without discarding characters."""
+    return sequence.strip().upper().replace('T', 'U')
+
+
 def clean_sequence(sequence: str) -> str:
     """Clean and standardize sequence format."""
     # Convert to uppercase and replace T with U (DNA to RNA)

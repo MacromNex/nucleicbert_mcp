@@ -31,28 +31,28 @@ import pytorch_lightning as pl
 from torch.utils.data import DataLoader, Dataset
 from transformers import PreTrainedTokenizerFast
 
-from lib.model_config import load_tokenizer
+from lib.model_config import NUCLEICBERT_MODEL_CONFIG, load_tokenizer
+from lib.utils import merge_configs
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
     "model_config": {
-        "vocab_size": 28,
-        "hidden_size": 768,
-        "num_attention_heads": 12,
-        "num_hidden_layers": 12,
-        "intermediate_size": 3072,
-        "max_length": 600,
-        "dropout": 0.1,
-        "num_labels": 3  # '.', '(', ')'
+        **NUCLEICBERT_MODEL_CONFIG,
+        "num_labels": 3,
     },
     "run_config": {
         "batch_size": 4,
         "learning_rate": 2e-5,
+        "lr": 2e-5,
         "max_epochs": 5,
         "data_split_ratio": 0.8,
-        "num_workers": 2
+        "num_workers": 2,
+        "weight_decay": 0.0,
+        "use_scheduler": False,
+        "internal_logs_freq": 1,
+        "pretrained_path": None,
     },
     "trainer_config": {
         "accelerator": "cpu",
@@ -83,6 +83,19 @@ def load_secstr_data(data_file: Union[str, Path]) -> pd.DataFrame:
 
     if not all(col in df.columns for col in required_cols):
         raise ValueError(f"Data file must contain columns: {required_cols}")
+
+    for index, row in df.iterrows():
+        sequence = str(row["sequence"]).strip()
+        structure = str(row["structure"]).strip()
+        if len(sequence) != len(structure):
+            raise ValueError(
+                f"Row {index + 2}: sequence/structure length mismatch "
+                f"({len(sequence)} != {len(structure)})"
+            )
+        if set(structure) - {".", "(", ")"}:
+            raise ValueError(f"Row {index + 2}: invalid dot-bracket characters")
+        if structure.count("(") != structure.count(")"):
+            raise ValueError(f"Row {index + 2}: unbalanced dot-bracket structure")
 
     return df
 
@@ -126,6 +139,10 @@ class SecondaryStructureDataset(Dataset):
 
         # Encode structure labels
         structure_labels = encode_structure(structure)
+        if len(structure_labels) != len(sequence):
+            raise ValueError(
+                f"Sequence/structure length mismatch at dataset row {idx}"
+            )
 
         # Pad/truncate labels to match tokenized length
         seq_length = attention_mask.sum().item()
@@ -261,7 +278,8 @@ def run_predict_secondary_structure(
     """
     # Setup
     input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = merge_configs(DEFAULT_CONFIG, config or {})
+    config = merge_configs(config, kwargs)
 
     # Setup logging
     logging.basicConfig(level=logging.INFO)
@@ -467,11 +485,13 @@ def main():
     if args.learning_rate:
         kwargs['run_config'] = kwargs.get('run_config', {})
         kwargs['run_config']['learning_rate'] = args.learning_rate
+        kwargs['run_config']['lr'] = args.learning_rate
 
     # Dry run check
     if args.dry_run:
         print("Dry run: would train/predict with configuration:")
-        merged_config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+        merged_config = merge_configs(DEFAULT_CONFIG, config or {})
+        merged_config = merge_configs(merged_config, kwargs)
         print(json.dumps(merged_config, indent=2))
         return
 

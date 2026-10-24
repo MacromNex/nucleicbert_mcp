@@ -31,20 +31,15 @@ from transformers import PreTrainedTokenizerFast
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from lib.model_config import load_tokenizer
+from lib.model_config import NUCLEICBERT_MODEL_CONFIG, load_tokenizer
+from lib.io import load_sequences
+from lib.utils import merge_configs
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "model_config": {
-        "vocab_size": 28,
-        "hidden_size": 768,
-        "num_attention_heads": 12,
-        "num_hidden_layers": 12,
-        "intermediate_size": 3072,
-        "max_length": 512
-    },
+    "model_config": dict(NUCLEICBERT_MODEL_CONFIG),
     "analysis_config": {
         "methods": ["gradient", "attention"],
         "max_length": 512,
@@ -413,7 +408,8 @@ def run_saliency_analysis(
     """
     # Setup
     model_file = Path(model_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = merge_configs(DEFAULT_CONFIG, config or {})
+    config = merge_configs(config, kwargs)
 
     if not model_file.exists():
         raise FileNotFoundError(f"Model file not found: {model_file}")
@@ -437,12 +433,7 @@ def run_saliency_analysis(
     if sequence:
         sequences.append(sequence.upper().replace('T', 'U'))
     elif sequence_file:
-        sequence_file = Path(sequence_file)
-        with open(sequence_file, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('>'):
-                    sequences.append(line.upper().replace('T', 'U'))
+        sequences = load_sequences(sequence_file)
 
     if not sequences:
         raise ValueError("No sequences provided")

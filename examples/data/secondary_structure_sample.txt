@@ -1,10 +1,6 @@
 # Sample RNA secondary structures for testing
 # Format: Sequence followed by dot-bracket notation
 
->tRNA_sample
-GUCUAGGUAGUGGUUAGCAGGCUCAUGCUCCGUCGGCGUCAGACCGGAACUGGUGCGGUUCGAAUCUCGCCCCUGGACU
-(((((((..((((........)))).(((((.......)))))....(((((.......)))))))))))).
-
 >hairpin_example
 GCGCAACCGUGCGCCCUGGGGCCACGGGCCCAGGGGCGCACGGUUGCGC
 ((((((((((((.....))))))))))))....................
@@ -17,6 +13,3 @@ GCGCAAAAGCGC
 AUGAAACGGCUGUUGCUGAAAGAGCUCGCG
 ..((((.....))))......(((...)))
 
->pseudoknot_simplified
-GGGAAACCCUUUGGGUUCUCCCAAAGGG
-(((((.......)))))..(((...))).

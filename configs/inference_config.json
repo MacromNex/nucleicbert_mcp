@@ -3,12 +3,13 @@
   "_source": "Extracted from examples/use_case_4_general_inference.py",
 
   "model_config": {
-    "vocab_size": 28,
-    "hidden_size": 768,
-    "num_attention_heads": 12,
-    "num_hidden_layers": 12,
-    "intermediate_size": 3072,
-    "max_length": 1024
+    "vocab_size": 25,
+    "hidden_size": 1024,
+    "num_attention_heads": 32,
+    "num_hidden_layers": 32,
+    "max_length": 1024,
+    "dropout": 0.1,
+    "position_embedding": "learned"
   },
 
   "inference_config": {

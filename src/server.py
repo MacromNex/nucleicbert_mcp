@@ -430,31 +430,29 @@ def validate_rna_sequence(sequence: str) -> dict:
     try:
         # Import validation function from shared library
         sys.path.append(str(SCRIPTS_DIR / "lib"))
-        from utils import validate_sequence, get_nucleotide_composition, clean_sequence
+        from utils import validate_sequence, get_nucleotide_composition, normalize_sequence
 
-        # Clean the sequence first
-        cleaned_seq = clean_sequence(sequence)
-
-        # Validate cleaned sequence
-        valid = validate_sequence(cleaned_seq)
+        normalized_seq = normalize_sequence(sequence)
+        valid = validate_sequence(normalized_seq)
 
         # Identify issues
         issues = []
         if not valid:
             issues.append("Sequence contains invalid nucleotides (only A, U, G, C allowed)")
-        if len(cleaned_seq) == 0:
-            issues.append("Sequence is empty after cleaning")
-        if len(sequence) != len(cleaned_seq):
-            issues.append(f"Sequence was cleaned (removed {len(sequence) - len(cleaned_seq)} characters)")
+        if len(normalized_seq) == 0:
+            issues.append("Sequence is empty")
+        normalization_note = sequence.strip().upper().replace('T', 'U')
+        if normalization_note != sequence:
+            issues.append("Sequence was normalized (case and T-to-U conversion only)")
 
-        if valid and len(cleaned_seq) > 0:
-            composition = get_nucleotide_composition(cleaned_seq)
+        if valid and len(normalized_seq) > 0:
+            composition = get_nucleotide_composition(normalized_seq)
             return {
                 "status": "success",
                 "valid": True,
-                "sequence": cleaned_seq,
+                "sequence": normalized_seq,
                 "original_sequence": sequence,
-                "length": len(cleaned_seq),
+                "length": len(normalized_seq),
                 "composition": composition,
                 "issues": issues
             }

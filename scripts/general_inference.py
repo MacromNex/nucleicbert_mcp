@@ -35,6 +35,8 @@ from lib.model_config import (
     load_tokenizer,
     resolve_upstream_repo,
 )
+from lib.io import load_sequences
+from lib.utils import merge_configs
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -296,7 +298,8 @@ def run_general_inference(
     """
     # Setup
     model_file = Path(model_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = merge_configs(DEFAULT_CONFIG, config or {})
+    config = merge_configs(config, kwargs)
 
     if not model_file.exists():
         raise FileNotFoundError(f"Model file not found: {model_file}")
@@ -320,12 +323,7 @@ def run_general_inference(
     if sequence:
         sequences.append(sequence.upper().replace('T', 'U'))
     elif sequence_file:
-        sequence_file = Path(sequence_file)
-        with open(sequence_file, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('>'):
-                    sequences.append(line.upper().replace('T', 'U'))
+        sequences = load_sequences(sequence_file)
 
     if not sequences:
         raise ValueError("No sequences provided")

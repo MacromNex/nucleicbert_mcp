@@ -20,37 +20,36 @@ def save_json(data: dict, file_path: Union[str, Path]) -> None:
         json.dump(data, f, indent=2)
 
 def load_sequences(file_path: Union[str, Path]) -> List[str]:
-    """Load RNA sequences from various formats."""
+    """Load RNA sequences from plain text or FASTA without losing records."""
     file_path = Path(file_path)
-    sequences = []
-
     if not file_path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    with open(file_path, 'r') as f:
-        content = f.read().strip()
+    lines = [
+        line.strip()
+        for line in file_path.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+    if not lines:
+        return []
 
-        if content.startswith('>'):
-            # FASTA format
-            lines = content.split('\n')
-            current_seq = ""
-            for line in lines:
-                if line.startswith('>'):
-                    if current_seq:
-                        sequences.append(current_seq.upper().replace('T', 'U'))
-                        current_seq = ""
-                else:
-                    current_seq += line.strip()
-            if current_seq:
-                sequences.append(current_seq.upper().replace('T', 'U'))
-        else:
-            # Plain text format
-            for line in content.split('\n'):
-                line = line.strip()
-                if line:
-                    sequences.append(line.upper().replace('T', 'U'))
+    if any(line.startswith('>') for line in lines):
+        sequences = []
+        current = []
+        seen_header = False
+        for line in lines:
+            if line.startswith('>'):
+                if current:
+                    sequences.append(''.join(current).upper().replace('T', 'U'))
+                current = []
+                seen_header = True
+            elif seen_header:
+                current.append(line)
+        if current:
+            sequences.append(''.join(current).upper().replace('T', 'U'))
+        return sequences
 
-    return sequences
+    return [line.upper().replace('T', 'U') for line in lines]
 
 def load_csv_data(file_path: Union[str, Path]) -> pd.DataFrame:
     """Load CSV data file."""

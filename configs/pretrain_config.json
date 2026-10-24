@@ -3,22 +3,28 @@
   "_source": "Extracted from examples/use_case_1_pretrain_model.py",
 
   "model_config": {
-    "vocab_size": 28,
-    "hidden_size": 768,
-    "num_attention_heads": 12,
-    "num_hidden_layers": 12,
-    "intermediate_size": 3072,
+    "vocab_size": 25,
+    "hidden_size": 1024,
+    "num_attention_heads": 32,
+    "num_hidden_layers": 32,
     "max_length": 1024,
-    "dropout": 0.1
+    "dropout": 0.1,
+    "position_embedding": "learned"
   },
 
   "run_config": {
     "batch_size": 8,
     "learning_rate": 5e-5,
+    "lr": 5e-5,
     "max_epochs": 10,
     "mask_lm_prob": 0.15,
     "data_split_ratio": 0.8,
-    "num_workers": 2
+    "num_workers": 2,
+    "weight_decay": 0.0,
+    "use_scheduler": false,
+    "constant_mask_positions": null,
+    "internal_metrics_log_freq": 2,
+    "pretrained_path": null
   },
 
   "trainer_config": {
