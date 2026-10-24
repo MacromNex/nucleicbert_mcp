@@ -40,6 +40,8 @@ def test_tokenizer_sets_required_special_tokens(module_name):
         return_tensors="pt",
     )
     assert encoded["input_ids"].shape == (1, 8)
+    assert encoded["input_ids"][0, 0].item() == tokenizer.cls_token_id
+    assert encoded["input_ids"][0, 5].item() == tokenizer.sep_token_id
 
 
 def test_loader_constructs_official_bert_and_checks_all_weights(monkeypatch, tmp_path):

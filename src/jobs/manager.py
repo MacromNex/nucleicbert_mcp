@@ -152,6 +152,11 @@ class JobManager:
                         if metadata:
                             metadata["pid"] = process.pid
                             self._save_metadata(job_id, metadata)
+                    if metadata and metadata.get("status") == JobStatus.CANCELLED.value:
+                        try:
+                            os.killpg(process.pid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
                     process.wait()
 
                 self._finish_job(job_id, process.returncode, output_path, result_kind)
@@ -177,7 +182,10 @@ class JobManager:
     ) -> None:
         with self._lock:
             metadata = self._load_metadata(job_id)
-            if not metadata or metadata.get("status") == JobStatus.CANCELLED.value:
+            if not metadata or metadata.get("status") in {
+                JobStatus.CANCELLED.value,
+                JobStatus.FAILED.value,
+            }:
                 self._running_jobs.pop(job_id, None)
                 return
 
@@ -343,9 +351,11 @@ class JobManager:
 
     def _validate_output_path(self, path: Path) -> Path:
         resolved = Path(path).expanduser().resolve()
-        if not resolved.is_relative_to(self.output_root):
+        allowed_roots = (self.output_root, self.jobs_dir)
+        if not any(resolved.is_relative_to(root) for root in allowed_roots):
             raise ValueError(
-                f"Output path must remain under {self.output_root}: {resolved}"
+                "Output path must remain under an approved root: "
+                f"{resolved}"
             )
         return resolved
 

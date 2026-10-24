@@ -22,6 +22,7 @@ import logging
 import os
 import sys
 import pandas as pd
+import numpy as np
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 
@@ -31,7 +32,11 @@ import pytorch_lightning as pl
 from torch.utils.data import DataLoader, Dataset
 from transformers import PreTrainedTokenizerFast
 
-from lib.model_config import NUCLEICBERT_MODEL_CONFIG, load_tokenizer
+from lib.model_config import (
+    NUCLEICBERT_MODEL_CONFIG,
+    load_tokenizer,
+    resolve_upstream_repo,
+)
 from lib.utils import merge_configs
 
 # ==============================================================================
@@ -87,6 +92,8 @@ def load_secstr_data(data_file: Union[str, Path]) -> pd.DataFrame:
     for index, row in df.iterrows():
         sequence = str(row["sequence"]).strip()
         structure = str(row["structure"]).strip()
+        if not sequence or set(sequence.upper()) - set("AUGC"):
+            raise ValueError(f"Row {index + 2}: invalid RNA sequence")
         if len(sequence) != len(structure):
             raise ValueError(
                 f"Row {index + 2}: sequence/structure length mismatch "
@@ -94,8 +101,18 @@ def load_secstr_data(data_file: Union[str, Path]) -> pd.DataFrame:
             )
         if set(structure) - {".", "(", ")"}:
             raise ValueError(f"Row {index + 2}: invalid dot-bracket characters")
-        if structure.count("(") != structure.count(")"):
-            raise ValueError(f"Row {index + 2}: unbalanced dot-bracket structure")
+        stack = []
+        for position, char in enumerate(structure):
+            if char == "(":
+                stack.append(position)
+            elif char == ")" and not stack:
+                raise ValueError(
+                    f"Row {index + 2}: unmatched ')' at position {position}"
+                )
+            elif char == ")":
+                stack.pop()
+        if stack:
+            raise ValueError(f"Row {index + 2}: unmatched '(' in structure")
 
     return df
 
@@ -108,6 +125,25 @@ def decode_structure(labels: List[int]) -> str:
     """Convert label indices to structure notation."""
     label_map = {0: '.', 1: '(', 2: ')'}
     return ''.join(label_map.get(label, '.') for label in labels)
+
+
+def structure_to_pair_matrix(structure: str, length: int) -> np.ndarray:
+    """Convert dot-bracket notation to a padded symmetric matrix."""
+    matrix = np.zeros((length, length), dtype=np.float32)
+    stack = []
+    for index, char in enumerate(structure):
+        if char == "(":
+            stack.append(index)
+        elif char == ")":
+            if not stack:
+                raise ValueError("Unmatched ')' in structure")
+            left = stack.pop()
+            # Tokenizer frames sequences as [CLS] sequence [SEP].
+            matrix[left + 1, index + 1] = 1.0
+            matrix[index + 1, left + 1] = 1.0
+    if stack:
+        raise ValueError("Unmatched '(' in structure")
+    return matrix
 
 class SecondaryStructureDataset(Dataset):
     """Dataset for secondary structure prediction."""
@@ -137,36 +173,32 @@ class SecondaryStructureDataset(Dataset):
         input_ids = encoding['input_ids'].squeeze()
         attention_mask = encoding['attention_mask'].squeeze()
 
-        # Encode structure labels
-        structure_labels = encode_structure(structure)
-        if len(structure_labels) != len(sequence):
+        if len(structure) != len(sequence):
             raise ValueError(
                 f"Sequence/structure length mismatch at dataset row {idx}"
             )
 
-        # Pad/truncate labels to match tokenized length
-        seq_length = attention_mask.sum().item()
-        padded_labels = [-100] * self.max_length  # -100 ignored in loss
-
-        for i in range(min(len(structure_labels), seq_length - 2)):  # Account for [CLS], [SEP]
-            padded_labels[i + 1] = structure_labels[i]  # Skip [CLS]
-
-        return {
-            'input_ids': input_ids,
-            'attention_mask': attention_mask,
-            'labels': torch.tensor(padded_labels, dtype=torch.long)
-        }
+        target_matrix = structure_to_pair_matrix(structure, self.max_length)
+        return (
+            input_ids,
+            torch.tensor(target_matrix),
+            attention_mask,
+            sequence,
+            structure,
+        )
 
 def get_repo_modules():
     """Lazy load repo modules to minimize startup time."""
-    repo_path = Path(__file__).parent.parent / "repo" / "NucleicBERT"
+    repo_path = resolve_upstream_repo()
     sys.path.insert(0, str(repo_path))
 
     try:
         from nucleicbert.downstream.secstrmodule import SecondaryStructure2DPredictor
         return SecondaryStructure2DPredictor
-    except ImportError:
-        return None
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Unable to import SecondaryStructure2DPredictor from {repo_path}"
+        ) from exc
 
 def create_minimal_secstr_module():
     """Create minimal secondary structure prediction module."""
@@ -231,7 +263,12 @@ def predict_single_structure(model, sequence, tokenizer, max_length=600):
         return_tensors='pt'
     )
 
-    # Predict
+    if hasattr(model, 'predict'):
+        matrix = model.predict(
+            encoding['input_ids'], encoding['attention_mask']
+        )[0]
+        return pair_matrix_to_dot_bracket(matrix)
+
     model.eval()
     with torch.no_grad():
         outputs = model(encoding['input_ids'], encoding['attention_mask'])
@@ -243,6 +280,23 @@ def predict_single_structure(model, sequence, tokenizer, max_length=600):
     structure = decode_structure(predicted_labels)
 
     return structure
+
+
+def pair_matrix_to_dot_bracket(matrix) -> str:
+    """Convert a symmetric 2D pairing matrix to non-crossing dot-bracket."""
+    matrix = np.asarray(matrix, dtype=bool)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError("Pairing matrix must be square")
+    structure = ['.'] * matrix.shape[0]
+    for left in range(matrix.shape[0]):
+        if structure[left] != '.':
+            continue
+        for right in range(matrix.shape[0] - 1, left, -1):
+            if matrix[left, right] and structure[right] == '.':
+                structure[left] = '('
+                structure[right] = ')'
+                break
+    return ''.join(structure)
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -312,11 +366,14 @@ def run_predict_secondary_structure(
                 )
 
             # Load weights
-            checkpoint = torch.load(model_file, map_location='cpu')
+            checkpoint = torch.load(
+                model_file, map_location='cpu', weights_only=True
+            )
             if 'state_dict' in checkpoint:
-                model.load_state_dict(checkpoint['state_dict'], strict=False)
+                state_dict = checkpoint['state_dict']
             else:
-                model.load_state_dict(checkpoint, strict=False)
+                state_dict = checkpoint
+            model.load_state_dict(state_dict, strict=True)
 
             structure = predict_single_structure(model, predict_sequence, tokenizer)
 

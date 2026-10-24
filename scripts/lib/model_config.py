@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+from tokenizers.processors import TemplateProcessing
 from transformers import PreTrainedTokenizerFast
 
 
@@ -34,6 +35,13 @@ def load_tokenizer(tokenizer_path: Path) -> PreTrainedTokenizerFast:
     tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_path))
     for attribute, token in SPECIAL_TOKENS.items():
         setattr(tokenizer, attribute, token)
+    tokenizer._tokenizer.post_processor = TemplateProcessing(
+        single="[CLS] $A [SEP]",
+        special_tokens=[
+            ("[CLS]", tokenizer.cls_token_id),
+            ("[SEP]", tokenizer.sep_token_id),
+        ],
+    )
     return tokenizer
 
 

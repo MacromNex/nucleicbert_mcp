@@ -87,7 +87,8 @@ class SaliencyAnalyzer:
         gradients = torch.autograd.grad(target_score, token_probabilities)[0]
         scores = gradients.abs().sum(dim=-1)[0]
         seq_length = int(attention_mask.sum().item())
-        return scores[:seq_length].detach().cpu().numpy()
+        start, end = self._sequence_bounds(input_ids, seq_length)
+        return scores[start:end].detach().cpu().numpy()
 
     def integrated_gradients(self, sequence: str, baseline: Optional[torch.Tensor] = None, steps: int = 50) -> np.ndarray:
         """Compute integrated gradients over differentiable token probabilities."""
@@ -116,7 +117,8 @@ class SaliencyAnalyzer:
         integrated_grads = (input_probabilities - baseline_probabilities) * avg_gradients
         scores = integrated_grads.abs().sum(dim=-1)[0]
         seq_length = int(attention_mask.sum().item())
-        return scores[:seq_length].detach().cpu().numpy()
+        start, end = self._sequence_bounds(input_ids, seq_length)
+        return scores[start:end].detach().cpu().numpy()
 
     def _token_probabilities(self, input_ids: torch.Tensor) -> torch.Tensor:
         vocab_size = self.model.encoder.embedding.token.num_embeddings
@@ -146,6 +148,16 @@ class SaliencyAnalyzer:
         if target_class is not None:
             return sequence_output[..., target_class].mean()
         return sequence_output.mean()
+
+    def _sequence_bounds(self, input_ids: torch.Tensor, seq_length: int):
+        start = int(input_ids[0, 0].item() == self.tokenizer.cls_token_id)
+        end = seq_length
+        if (
+            end > 0
+            and input_ids[0, end - 1].item() == self.tokenizer.sep_token_id
+        ):
+            end -= 1
+        return start, end
 
     def attention_analysis(self, sequence: str) -> tuple:
         """Extract and analyze attention patterns."""

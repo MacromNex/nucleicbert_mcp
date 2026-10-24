@@ -30,7 +30,11 @@ import pytorch_lightning as pl
 from torch.utils.data import DataLoader, Dataset
 from transformers import PreTrainedTokenizerFast
 
-from lib.model_config import NUCLEICBERT_MODEL_CONFIG, load_tokenizer
+from lib.model_config import (
+    NUCLEICBERT_MODEL_CONFIG,
+    load_tokenizer,
+    resolve_upstream_repo,
+)
 from lib.io import load_sequences
 from lib.utils import merge_configs
 
@@ -118,7 +122,11 @@ class SimpleRNADataset(Dataset):
 
         # Create mask for MLM
         seq_length = attention_mask.sum().item()
-        mask_indices = torch.rand(seq_length) < self.mask_prob
+        mask_indices = torch.zeros_like(input_ids, dtype=torch.bool)
+        if seq_length > 2:
+            mask_indices[1:seq_length - 1] = (
+                torch.rand(seq_length - 2) < self.mask_prob
+            )
 
         # Apply masking strategy
         for i in torch.where(mask_indices)[0]:
@@ -135,23 +143,20 @@ class SimpleRNADataset(Dataset):
         labels[~mask_indices] = -100
         labels[seq_length:] = -100  # Ignore padding
 
-        return {
-            'input_ids': input_ids,
-            'attention_mask': attention_mask,
-            'labels': labels
-        }
+        return input_ids, labels
 
 def get_repo_modules():
     """Lazy load repo modules to minimize startup time."""
-    repo_path = Path(__file__).parent.parent / "repo" / "NucleicBERT"
+    repo_path = resolve_upstream_repo()
     sys.path.insert(0, str(repo_path))
 
     try:
         from nucleicbert.pretrain.pretrainingmodule import PreTrainingModule
         return PreTrainingModule
-    except ImportError:
-        # Fallback: create minimal training module
-        return create_minimal_training_module()
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Unable to import PreTrainingModule from {repo_path}"
+        ) from exc
 
 def create_minimal_training_module():
     """Create minimal training module if repo module not available."""
@@ -276,23 +281,13 @@ def run_pretrain_model(
         num_workers=config['run_config']['num_workers']
     )
 
-    # Setup model (try repo version first, then minimal)
-    try:
-        PreTrainingModule = get_repo_modules()
-        model = PreTrainingModule(
-            model_config=config['model_config'],
-            run_config=config['run_config'],
-            tokenizer=tokenizer
-        )
-        logger.info("Using repo PreTrainingModule")
-    except Exception as e:
-        logger.warning(f"Repo module failed ({e}), using minimal module")
-        MinimalModule = create_minimal_training_module()
-        model = MinimalModule(
-            model_config=config['model_config'],
-            run_config=config['run_config'],
-            tokenizer=tokenizer
-        )
+    PreTrainingModule = get_repo_modules()
+    model = PreTrainingModule(
+        model_config=config['model_config'],
+        run_config=config['run_config'],
+        tokenizer=tokenizer
+    )
+    logger.info("Using repo PreTrainingModule")
 
     # Setup trainer
     trainer = pl.Trainer(
@@ -313,7 +308,7 @@ def run_pretrain_model(
     if output_file:
         output_path = Path(output_file)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        trainer.save_checkpoint(str(output_path))
+        torch.save(model.model.state_dict(), output_path)
         logger.info(f"Model saved to {output_path}")
 
     return {

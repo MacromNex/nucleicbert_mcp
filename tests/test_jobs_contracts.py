@@ -130,6 +130,8 @@ def test_restart_reconciles_running_job(tmp_path, monkeypatch):
         assert status["status"] == "failed"
         assert "restart" in status["error"].lower()
         time.sleep(0.2)
+        status_after_worker_exit = second.get_job_status(submitted["job_id"])
+        assert "restart" in status_after_worker_exit["error"].lower()
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
     finally:
@@ -138,6 +140,43 @@ def test_restart_reconciles_running_job(tmp_path, monkeypatch):
                 os.kill(pid, 15)
             except ProcessLookupError:
                 pass
+
+
+def test_immediate_cancel_does_not_leave_a_running_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUCLEICBERT_OUTPUT_ROOT", str(tmp_path))
+    script = tmp_path / "immediate-cancel.py"
+    script.write_text("import time\ntime.sleep(30)\n")
+    manager = JobManager(tmp_path / "jobs")
+
+    submitted = manager.submit_job(str(script), {}, job_name="immediate-cancel")
+    assert manager.cancel_job(submitted["job_id"])["status"] == "success"
+    time.sleep(0.5)
+    status = manager.get_job_status(submitted["job_id"])
+
+    assert status["status"] == "cancelled"
+    if status.get("pid"):
+        with pytest.raises(ProcessLookupError):
+            os.kill(status["pid"], 0)
+
+
+def test_custom_output_root_does_not_break_jobs_without_output_dir(
+    tmp_path, monkeypatch
+):
+    results_root = tmp_path / "separate-results"
+    results_root.mkdir()
+    monkeypatch.setenv("NUCLEICBERT_OUTPUT_ROOT", str(results_root))
+    script = tmp_path / "separate-root.py"
+    script.write_text(
+        "import argparse,json\n"
+        "p=argparse.ArgumentParser(); p.add_argument('--output',required=True); a=p.parse_args()\n"
+        "json.dump({'ok':True},open(a.output,'w'))\n"
+    )
+    manager = JobManager(tmp_path / "jobs")
+
+    submitted = manager.submit_job(str(script), {}, job_name="separate-root")
+    status = _wait_for_status(manager, submitted["job_id"], {"completed"})
+
+    assert status["status"] == "completed"
 
 
 def test_submit_tool_argument_contracts(monkeypatch):

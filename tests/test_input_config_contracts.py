@@ -5,8 +5,16 @@ import sys
 from pathlib import Path
 
 import pytest
+import numpy as np
+import pandas as pd
 
 from lib.model_config import NUCLEICBERT_MODEL_CONFIG
+from predict_secondary_structure import (
+    SecondaryStructureDataset,
+    load_tokenizer,
+    predict_single_structure,
+)
+from pretrain_model import SimpleRNADataset
 
 
 PROJECT = Path(__file__).parents[1]
@@ -171,3 +179,63 @@ def test_secondary_structure_text_fixture_is_length_consistent():
     for sequence, structure in records:
         assert len(sequence) == len(structure)
         assert structure.count("(") == structure.count(")")
+
+
+def test_official_pair_matrix_is_converted_to_dot_bracket():
+    class MatrixModel:
+        def predict(self, input_ids, attention_mask):
+            matrix = np.zeros((4, 4), dtype=bool)
+            matrix[0, 3] = matrix[3, 0] = True
+            return [matrix]
+
+    structure = predict_single_structure(
+        MatrixModel(),
+        "AUGC",
+        load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json"),
+    )
+
+    assert structure == "(..)"
+
+
+def test_pretraining_dataset_matches_upstream_tuple_contract():
+    tokenizer = load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json")
+    dataset = SimpleRNADataset(
+        ["AUGC"], tokenizer, max_length=8, mask_prob=0.0
+    )
+
+    input_ids, labels = dataset[0]
+
+    assert input_ids.shape == (8,)
+    assert labels.shape == (8,)
+    assert input_ids[0].item() == tokenizer.cls_token_id
+    assert input_ids[5].item() == tokenizer.sep_token_id
+
+
+def test_structure_dataset_matches_upstream_tuple_contract():
+    tokenizer = load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json")
+    dataframe = pd.DataFrame(
+        [{"sequence": "AUGC", "structure": "(..)"}]
+    )
+    dataset = SecondaryStructureDataset(
+        dataframe, tokenizer, max_length=8
+    )
+
+    input_ids, target, attention_mask, sequence, structure = dataset[0]
+
+    assert input_ids.shape == (8,)
+    assert target.shape == (8, 8)
+    assert target[1, 4].item() == 1.0
+    assert target[4, 1].item() == 1.0
+    assert attention_mask.shape == (8,)
+    assert sequence == "AUGC"
+    assert structure == "(..)"
+
+
+@pytest.mark.parametrize("structure", [")(", "(()", "(.))"])
+def test_structure_loader_rejects_unbalanced_notation(tmp_path, structure):
+    module = importlib.import_module("predict_secondary_structure")
+    path = tmp_path / "invalid.csv"
+    path.write_text(f"sequence,structure\nAUGC,{structure}\n")
+
+    with pytest.raises(ValueError):
+        module.load_secstr_data(path)

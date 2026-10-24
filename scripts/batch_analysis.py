@@ -27,7 +27,14 @@ def main() -> int:
         Path(__file__).resolve().parents[1]
         / "examples/data/noncoding_seqs.json"
     )
-    kwargs = {"tokenizer_file": tokenizer, "device": args.device}
+    general_kwargs = {
+        "tokenizer_file": tokenizer,
+        "inference_config": {"device": args.device},
+    }
+    saliency_kwargs = {
+        "tokenizer_file": tokenizer,
+        "analysis_config": {"device": args.device},
+    }
     results = []
     try:
         for input_file in args.sequence_files:
@@ -37,18 +44,20 @@ def main() -> int:
                     model_file=args.model,
                     sequence_file=input_file,
                     methods=["gradient", "attention"],
-                    **kwargs,
+                    **saliency_kwargs,
                 )
             else:
                 entry["result"] = run_general_inference(
-                    model_file=args.model, sequence_file=input_file, **kwargs
+                    model_file=args.model,
+                    sequence_file=input_file,
+                    **general_kwargs,
                 )
                 if args.include_saliency:
                     entry["saliency"] = run_saliency_analysis(
                         model_file=args.model,
                         sequence_file=input_file,
                         methods=["gradient", "attention"],
-                        **kwargs,
+                        **saliency_kwargs,
                     )
             results.append(entry)
     except Exception as exc:
