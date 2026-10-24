@@ -12,4 +12,3 @@ GCGCAAAAGCGC
 >multiple_domains
 AUGAAACGGCUGUUGCUGAAAGAGCUCGCG
 ..((((.....))))......(((...)))
-
