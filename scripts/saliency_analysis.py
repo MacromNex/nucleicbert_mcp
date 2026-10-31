@@ -142,11 +142,16 @@ class SaliencyAnalyzer:
         )
         return sequence_output
 
-    @staticmethod
-    def _score(sequence_output: torch.Tensor, target_class: Optional[int] = None):
+    def _score(
+        self,
+        sequence_output: torch.Tensor,
+        target_class: Optional[int] = None,
+    ):
+        """Score the model's nucleotide predictions, not hidden features."""
+        logits = self.model.mlm(sequence_output)
         if target_class is not None:
-            return sequence_output[..., target_class].mean()
-        return sequence_output.mean()
+            return logits[..., target_class].mean()
+        return logits.max(dim=-1).values.mean()
 
     def _sequence_bounds(self, input_ids: torch.Tensor, seq_length: int):
         start = int(input_ids[0, 0].item() == self.tokenizer.cls_token_id)
