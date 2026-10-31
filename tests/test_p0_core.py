@@ -102,6 +102,30 @@ def test_loader_constructs_official_bert_and_checks_all_weights(monkeypatch, tmp
     assert model is not None
 
 
+@pytest.mark.parametrize(
+    "module_name,class_name",
+    [
+        ("general_inference", "NucleicBERTInference"),
+        ("saliency_analysis", "SaliencyAnalyzer"),
+    ],
+)
+def test_single_sequence_analysis_does_not_pad_to_model_maximum(
+    module_name, class_name
+):
+    module = importlib.import_module(module_name)
+    analyzer = getattr(module, class_name).__new__(getattr(module, class_name))
+    analyzer.device = "cpu"
+    analyzer.tokenizer = module.load_tokenizer(
+        Path(__file__).parents[1] / "examples/data/noncoding_seqs.json"
+    )
+
+    encoded = analyzer.tokenize_sequence("AUGC")
+
+    assert encoded["input_ids"].shape == (1, 6)
+    assert encoded["input_ids"][0, 0].item() == analyzer.tokenizer.cls_token_id
+    assert encoded["input_ids"][0, -1].item() == analyzer.tokenizer.sep_token_id
+
+
 def test_predict_structure_single_supplies_input_file(monkeypatch):
     import src.server as server
 

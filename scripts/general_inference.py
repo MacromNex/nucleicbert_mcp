@@ -106,7 +106,6 @@ class NucleicBERTInference:
         encoded = self.tokenizer(
             sequence,
             truncation=True,
-            padding='max_length',
             max_length=max_length,
             return_tensors='pt'
         )
