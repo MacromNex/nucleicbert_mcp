@@ -197,6 +197,23 @@ def test_official_pair_matrix_is_converted_to_dot_bracket():
     assert structure == "(..)"
 
 
+def test_single_structure_prediction_does_not_pad_to_training_length():
+    observed = {}
+
+    class MatrixModel:
+        def predict(self, input_ids, attention_mask):
+            observed["shape"] = tuple(input_ids.shape)
+            return [np.zeros((4, 4), dtype=bool)]
+
+    predict_single_structure(
+        MatrixModel(),
+        "AUGC",
+        load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json"),
+    )
+
+    assert observed["shape"] == (1, 6)
+
+
 def test_pretraining_dataset_matches_upstream_tuple_contract():
     tokenizer = load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json")
     dataset = SimpleRNADataset(

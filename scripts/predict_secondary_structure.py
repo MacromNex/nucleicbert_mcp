@@ -258,7 +258,6 @@ def predict_single_structure(model, sequence, tokenizer, max_length=600):
     encoding = tokenizer(
         sequence,
         truncation=True,
-        padding='max_length',
         max_length=max_length,
         return_tensors='pt'
     )
