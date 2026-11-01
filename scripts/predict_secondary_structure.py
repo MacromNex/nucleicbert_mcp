@@ -39,6 +39,7 @@ from lib.model_config import (
     load_tokenizer,
     resolve_upstream_repo,
 )
+from lib.training_compat import patch_secstr_forward
 from lib.utils import merge_configs
 
 # ==============================================================================
@@ -176,6 +177,10 @@ def decode_structure(labels: List[int]) -> str:
 
 def structure_to_pair_matrix(structure: str, length: int) -> np.ndarray:
     """Convert dot-bracket notation to a padded symmetric matrix."""
+    if len(structure) > length:
+        raise ValueError(
+            f"Structure length {len(structure)} exceeds matrix size {length}"
+        )
     matrix = np.zeros((length, length), dtype=np.float32)
     stack = []
     for index, char in enumerate(structure):
@@ -185,9 +190,8 @@ def structure_to_pair_matrix(structure: str, length: int) -> np.ndarray:
             if not stack:
                 raise ValueError("Unmatched ')' in structure")
             left = stack.pop()
-            # Tokenizer frames sequences as [CLS] sequence [SEP].
-            matrix[left + 1, index + 1] = 1.0
-            matrix[index + 1, left + 1] = 1.0
+            matrix[left, index] = 1.0
+            matrix[index, left] = 1.0
     if stack:
         raise ValueError("Unmatched '(' in structure")
     return matrix
@@ -225,7 +229,10 @@ class SecondaryStructureDataset(Dataset):
                 f"Sequence/structure length mismatch at dataset row {idx}"
             )
 
-        target_matrix = structure_to_pair_matrix(structure, self.max_length)
+        target_length = self.max_length - 2
+        target_matrix = structure_to_pair_matrix(
+            structure[:target_length], target_length
+        )
         return (
             input_ids,
             torch.tensor(target_matrix),
@@ -241,7 +248,7 @@ def get_repo_modules():
 
     try:
         from nucleicbert.downstream.secstrmodule import SecondaryStructure2DPredictor
-        return SecondaryStructure2DPredictor
+        return patch_secstr_forward(SecondaryStructure2DPredictor)
     except ImportError as exc:
         raise RuntimeError(
             f"Unable to import SecondaryStructure2DPredictor from {repo_path}"

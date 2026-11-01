@@ -36,6 +36,7 @@ from lib.model_config import (
     resolve_upstream_repo,
 )
 from lib.io import load_sequences
+from lib.training_compat import CompatibleCSVLogger
 from lib.utils import merge_configs
 
 # ==============================================================================
@@ -294,6 +295,10 @@ def run_pretrain_model(
         max_epochs=config['run_config']['max_epochs'],
         accelerator=config['trainer_config']['accelerator'],
         devices=config['trainer_config']['devices'],
+        logger=CompatibleCSVLogger(
+            save_dir=config['logging_config']['save_dir'],
+            name=config['logging_config']['name'],
+        ),
         log_every_n_steps=config['trainer_config']['log_every_n_steps'],
         accumulate_grad_batches=config['trainer_config']['accumulate_grad_batches'],
         gradient_clip_val=config['trainer_config']['gradient_clip_val']

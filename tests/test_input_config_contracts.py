@@ -362,9 +362,9 @@ def test_structure_dataset_matches_upstream_tuple_contract():
     input_ids, target, attention_mask, sequence, structure = dataset[0]
 
     assert input_ids.shape == (8,)
-    assert target.shape == (8, 8)
-    assert target[1, 4].item() == 1.0
-    assert target[4, 1].item() == 1.0
+    assert target.shape == (6, 6)
+    assert target[0, 3].item() == 1.0
+    assert target[3, 0].item() == 1.0
     assert attention_mask.shape == (8,)
     assert sequence == "AUGC"
     assert structure == "(..)"
