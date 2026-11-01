@@ -1,385 +1,242 @@
 #!/usr/bin/env python3
-"""
-NucleicBERT Use Case 3: Contact Map/Distance Map Prediction
+"""Run a real NucleicBERT contact-map prediction from an official checkpoint."""
 
-This script demonstrates how to use NucleicBERT for predicting nucleotide-nucleotide
-contacts in RNA structures. The model predicts contact maps showing which nucleotides
-are in close spatial proximity in the 3D structure.
-
-Usage:
-    python examples/use_case_3_contact_map.py --config configs/contactmap.yml --input_dir examples/data/contactmap/
-
-Required inputs:
-    - RNA sequences (text files)
-    - Contact map targets (numpy arrays or distance matrices)
-    - Pre-trained NucleicBERT model weights
-
-Outputs:
-    - Predicted contact maps
-    - Contact prediction accuracy metrics
-    - Visualization of predicted contacts
-"""
+from __future__ import annotations
 
 import argparse
-import os
+import importlib.util
+import json
+import pickle
 import sys
-import logging
-import numpy as np
+import types
 from pathlib import Path
 
-# Add the repo to the path so we can import modules
-repo_path = Path(__file__).parent.parent / "repo" / "NucleicBERT"
-sys.path.insert(0, str(repo_path))
+import numpy as np
 
-try:
+
+PROJECT = Path(__file__).resolve().parents[1]
+VALID_BASES = set("ACGTUN")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Predict and visualize an RNA contact map."
+    )
+    parser.add_argument("--model", required=True, help="Contact-map checkpoint")
+    parser.add_argument("--sequence", required=True, help="RNA sequence")
+    parser.add_argument(
+        "--config",
+        help="Contact-map YAML config (defaults to upstream configs/contactmap.yml)",
+    )
+    parser.add_argument("--tokenizer", help="Tokenizer JSON path")
+    parser.add_argument(
+        "--output-dir",
+        default="results/contact_map_demo",
+        help="Directory for JSON, NPY, and PNG outputs",
+    )
+    parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Inference device",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="Contact probability threshold",
+    )
+    return parser
+
+
+def install_plotting_dependency_shim() -> None:
+    """Avoid importing a missing plotting-only package before inference."""
+    if importlib.util.find_spec("juelich_colors") is None:
+        sys.modules["juelich_colors"] = types.ModuleType("juelich_colors")
+
+
+def normalize_sequence(sequence: str) -> str:
+    normalized = sequence.strip().upper().replace("U", "T")
+    if not normalized or set(normalized) - VALID_BASES:
+        raise ValueError("sequence must contain only A, C, G, T, U, or N")
+    return normalized
+
+
+def load_state_dict(path: Path):
     import torch
-    import pytorch_lightning as pl
-    from torch.utils.data import DataLoader
-    from transformers import PreTrainedTokenizerFast
-    from pytorch_lightning.loggers import WandbLogger, TensorBoardLogger
-    from pytorch_lightning.callbacks import ModelCheckpoint
+
+    try:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        raise RuntimeError(
+            "checkpoint is not weights-only compatible; use a trusted "
+            "state_dict-only export"
+        ) from exc
+    if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+        return checkpoint["state_dict"]
+    if isinstance(checkpoint, dict):
+        return checkpoint
+    raise ValueError("checkpoint must contain a state dictionary")
+
+
+def run(args: argparse.Namespace) -> int:
+    if not 0.0 <= args.threshold <= 1.0:
+        raise ValueError("threshold must be between 0 and 1")
+
+    import matplotlib
+
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import seaborn as sns
+    import torch
+    import yaml
 
-    # Import NucleicBERT modules
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from lib.model_config import load_tokenizer, resolve_upstream_repo
+
+    repo = resolve_upstream_repo()
+    tokenizer_path = Path(
+        args.tokenizer or PROJECT / "examples/data/noncoding_seqs.json"
+    )
+    config_path = Path(args.config or repo / "configs/contactmap.yml")
+    checkpoint_path = Path(args.model).expanduser().resolve()
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(checkpoint_path)
+
+    install_plotting_dependency_shim()
     from nucleicbert.downstream.closenessmodule import ClosenessPredictor
-    from nucleicbert.downstream.closenessdataset import RNAClosenessDataset
-    from nucleicbert.pretrain.utils import Config, load_config
-except ImportError as e:
-    print(f"Error importing required modules: {e}")
-    print("Make sure the conda environment is activated and all dependencies are installed.")
-    sys.exit(1)
 
-# Set up logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-def load_sequence_data(input_dir):
-    """Load RNA sequence files from input directory."""
-    if not os.path.exists(input_dir):
-        logger.error(f"Input directory not found: {input_dir}")
-        return None
-
-    sequence_files = []
-    for file in os.listdir(input_dir):
-        if file.endswith(('.txt', '.fasta', '.fa')):
-            sequence_files.append(os.path.join(input_dir, file))
-
-    if not sequence_files:
-        logger.error("No sequence files found in input directory")
-        logger.info("Expected .txt, .fasta, or .fa files containing RNA sequences")
-        return None
-
-    sequences = []
-    for file_path in sequence_files:
-        try:
-            with open(file_path, 'r') as f:
-                content = f.read().strip()
-                # Handle FASTA format
-                if content.startswith('>'):
-                    lines = content.split('\n')
-                    sequence = ''.join(line for line in lines if not line.startswith('>'))
-                else:
-                    sequence = content
-                sequences.append(sequence.upper().replace('T', 'U'))  # Convert to RNA
-        except Exception as e:
-            logger.warning(f"Failed to read {file_path}: {e}")
-
-    logger.info(f"Loaded {len(sequences)} sequences")
-    return sequences
-
-def load_contact_targets(target_dir, sequences):
-    """Load contact map targets (distance matrices)."""
-    if not os.path.exists(target_dir):
-        logger.warning(f"Target directory not found: {target_dir}")
-        logger.info("Will generate dummy contact maps for demonstration")
-        return generate_dummy_contacts(sequences)
-
-    target_files = []
-    for file in os.listdir(target_dir):
-        if file.endswith(('.npy', '.txt')):
-            target_files.append(os.path.join(target_dir, file))
-
-    if len(target_files) != len(sequences):
-        logger.warning(f"Mismatch: {len(sequences)} sequences but {len(target_files)} targets")
-        return generate_dummy_contacts(sequences)
-
-    targets = []
-    for file_path in target_files:
-        try:
-            if file_path.endswith('.npy'):
-                contact_map = np.load(file_path)
-            else:
-                contact_map = np.loadtxt(file_path)
-            targets.append(contact_map)
-        except Exception as e:
-            logger.warning(f"Failed to load {file_path}: {e}")
-
-    logger.info(f"Loaded {len(targets)} contact map targets")
-    return targets
-
-def generate_dummy_contacts(sequences):
-    """Generate dummy contact maps for demonstration purposes."""
-    targets = []
-    for seq in sequences:
-        seq_len = len(seq)
-        # Create a simple contact map with some random contacts
-        contact_map = np.zeros((seq_len, seq_len))
-
-        # Add some base pair contacts (simplified)
-        for i in range(seq_len - 3):
-            if np.random.random() > 0.7:  # Random chance of contact
-                j = min(i + np.random.randint(3, 10), seq_len - 1)
-                contact_map[i, j] = 1
-                contact_map[j, i] = 1  # Symmetric
-
-        targets.append(contact_map)
-
-    logger.info(f"Generated {len(targets)} dummy contact maps")
-    return targets
-
-def prepare_dataset(sequences, targets, tokenizer, config, is_train=True):
-    """Prepare dataset for contact map prediction."""
-    try:
-        dataset = RNAClosenessDataset(
-            input_seq=sequences,
-            target=targets,
-            tokenizer=tokenizer,
-            max_length=config.model_config['max_length'],
-            min_length=1,
-            distance_threshold=config.run_config.get('distance_threshold', 8.0)
-        )
-
-        logger.info(f"Created {'training' if is_train else 'validation'} dataset with {len(dataset)} samples")
-        return dataset
-    except Exception as e:
-        logger.error(f"Failed to create dataset: {e}")
-        return None
-
-def create_data_loaders(sequences, targets, tokenizer, config):
-    """Create training and validation data loaders."""
-    # Split data
-    split_idx = int(len(sequences) * config.run_config['data_split_ratio'])
-    train_sequences = sequences[:split_idx]
-    train_targets = targets[:split_idx]
-    val_sequences = sequences[split_idx:]
-    val_targets = targets[split_idx:]
-
-    # Create datasets
-    train_dataset = prepare_dataset(train_sequences, train_targets, tokenizer, config, is_train=True)
-    if train_dataset is None:
-        return None, None
-
-    val_dataset = prepare_dataset(val_sequences, val_targets, tokenizer, config, is_train=False)
-    if val_dataset is None:
-        return None, None
-
-    # Create data loaders
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=config.run_config['batch_size'],
-        shuffle=True,
-        num_workers=min(config.run_config['num_workers'], 2),  # Smaller for contact maps
-        persistent_workers=True
+    config = yaml.safe_load(config_path.read_text())
+    run_config = dict(config["run_config"])
+    run_config.update(
+        {
+            "pretrained_path": None,
+            "max_epochs": 1,
+            "batch_size": 1,
+            "num_workers": 0,
+            "frozen": False,
+        }
     )
 
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=config.run_config['batch_size'],
-        shuffle=False,
-        num_workers=min(config.run_config['num_workers'], 2),
-        persistent_workers=True
+    tokenizer = load_tokenizer(tokenizer_path)
+    model = ClosenessPredictor(
+        dict(config["model_config"]), run_config, tokenizer
     )
+    load_result = model.load_state_dict(load_state_dict(checkpoint_path), strict=True)
 
-    return train_loader, val_loader
-
-def setup_model(config):
-    """Initialize the contact map prediction model."""
-    try:
-        model = ClosenessModule(config)
-
-        # Load pre-trained weights if specified
-        if config.run_config.get('pretrained_path'):
-            pretrained_path = config.run_config['pretrained_path']
-            if os.path.exists(pretrained_path):
-                logger.info(f"Loading pre-trained weights from {pretrained_path}")
-                checkpoint = torch.load(pretrained_path, map_location='cpu')
-                model.load_state_dict(checkpoint, strict=False)
-            else:
-                logger.warning(f"Pre-trained weights not found: {pretrained_path}")
-
-        logger.info("Initialized contact map prediction model")
-        return model
-    except Exception as e:
-        logger.error(f"Failed to initialize model: {e}")
-        return None
-
-def predict_contact_map(model, sequence, tokenizer, max_length=512):
-    """Predict contact map for a single sequence."""
-    try:
-        # Tokenize sequence
-        encoded = tokenizer(
-            sequence,
-            truncation=True,
-            padding='max_length',
-            max_length=max_length,
-            return_tensors='pt'
-        )
-
-        # Make prediction
-        model.eval()
-        with torch.no_grad():
-            outputs = model(encoded['input_ids'], encoded['attention_mask'])
-            # Apply sigmoid to get contact probabilities
-            contact_probs = torch.sigmoid(outputs.logits)
-
-        # Convert to numpy and resize to sequence length
-        seq_len = len(sequence)
-        contact_map = contact_probs[0].cpu().numpy()
-        contact_map = contact_map[:seq_len, :seq_len]
-
-        return contact_map
-    except Exception as e:
-        logger.error(f"Contact map prediction failed: {e}")
-        return None
-
-def visualize_contact_map(contact_map, sequence, output_path=None, threshold=0.5):
-    """Visualize the predicted contact map."""
-    plt.figure(figsize=(10, 10))
-
-    # Binarize contact map with threshold
-    binary_map = (contact_map > threshold).astype(int)
-
-    # Create heatmap
-    sns.heatmap(binary_map, cmap='Reds', cbar=True, square=True)
-    plt.title(f'Contact Map (threshold={threshold})')
-    plt.xlabel('Nucleotide Position')
-    plt.ylabel('Nucleotide Position')
-
-    # Add sequence labels if short enough
-    if len(sequence) <= 50:
-        plt.xticks(range(len(sequence)), list(sequence))
-        plt.yticks(range(len(sequence)), list(sequence))
-
-    if output_path:
-        plt.savefig(output_path, dpi=150, bbox_inches='tight')
-        logger.info(f"Contact map visualization saved to {output_path}")
+    if args.device == "auto":
+        device_name = "cuda" if torch.cuda.is_available() else "cpu"
     else:
-        plt.show()
+        device_name = args.device
+    if device_name == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA was requested but is not available")
+    device = torch.device(device_name)
 
-    plt.close()
-
-def main():
-    parser = argparse.ArgumentParser(description='Train NucleicBERT for contact map prediction')
-    parser.add_argument('--config', required=True, help='Path to configuration YAML file')
-    parser.add_argument('--input_dir', required=True, help='Directory containing RNA sequence files')
-    parser.add_argument('--target_dir', help='Directory containing contact map targets')
-    parser.add_argument('--tokenizer', help='Path to tokenizer file (optional, will use config)')
-    parser.add_argument('--predict', help='RNA sequence to predict contact map for')
-    parser.add_argument('--model_path', help='Path to trained model for prediction')
-    parser.add_argument('--visualize', action='store_true', help='Visualize predicted contact map')
-    parser.add_argument('--output_plot', help='Path to save contact map visualization')
-    parser.add_argument('--dry_run', action='store_true', help='Setup everything but don\'t train')
-
-    args = parser.parse_args()
-
-    logger.info("Starting NucleicBERT contact map prediction...")
-
-    # Load configuration
-    config = load_config(args.config)
-
-    # Load tokenizer
-    tokenizer_path = args.tokenizer or config.run_config['tokenizer_file']
-    if not os.path.exists(tokenizer_path):
-        logger.error(f"Tokenizer file not found: {tokenizer_path}")
-        return
-
-    tokenizer = PreTrainedTokenizerFast(tokenizer_file=tokenizer_path)
-
-    # If prediction mode
-    if args.predict:
-        if not args.model_path:
-            logger.error("Model path required for prediction mode")
-            return
-
-        # Load model and predict
-        model = setup_model(config)
-        if model is None:
-            return
-
-        # Load trained weights
-        checkpoint = torch.load(args.model_path, map_location='cpu')
-        model.load_state_dict(checkpoint, strict=False)
-
-        # Make prediction
-        contact_map = predict_contact_map(model, args.predict, tokenizer)
-        if contact_map is not None:
-            logger.info(f"Predicted contact map shape: {contact_map.shape}")
-            print(f"\nSequence: {args.predict}")
-            print(f"Contact map shape: {contact_map.shape}")
-            print(f"Max contact probability: {contact_map.max():.3f}")
-            print(f"Number of predicted contacts (>0.5): {(contact_map > 0.5).sum()}")
-
-            if args.visualize:
-                visualize_contact_map(contact_map, args.predict, args.output_plot)
-
-        return
-
-    # Load sequence data
-    sequences = load_sequence_data(args.input_dir)
-    if sequences is None:
-        return
-
-    # Load contact map targets
-    target_dir = args.target_dir or os.path.join(args.input_dir, 'targets')
-    targets = load_contact_targets(target_dir, sequences)
-
-    # Create data loaders
-    train_loader, val_loader = create_data_loaders(sequences, targets, tokenizer, config)
-    if train_loader is None:
-        return
-
-    # Setup model
-    model = setup_model(config)
-    if model is None:
-        return
-
-    if args.dry_run:
-        logger.info("Dry run completed successfully. Model and data loaders are ready.")
-        return
-
-    # Setup trainer
-    pl_logger = TensorBoardLogger(
-        save_dir=config.logging_config['save_dir'],
-        name=config.logging_config['name']
+    sequence = normalize_sequence(args.sequence)
+    encoded = tokenizer(
+        sequence,
+        truncation=True,
+        max_length=config["model_config"]["max_length"],
+        return_tensors="pt",
     )
+    model.eval()
+    model.to(device)
+    with torch.no_grad():
+        logits = model(encoded["input_ids"].to(device))
+        probabilities = torch.softmax(logits, dim=1)[0, 1].cpu().numpy()
 
-    checkpoint_callback = ModelCheckpoint(
-        dirpath=config.run_config['ckpt_dir'],
-        filename='contactmap-{epoch}-{val_loss:.4f}',
-        monitor='val_loss',
-        mode='min',
-        save_top_k=3
+    sequence_length = len(sequence)
+    if probabilities.shape != (sequence_length, sequence_length):
+        raise RuntimeError(
+            f"unexpected contact-map shape {probabilities.shape} "
+            f"for sequence length {sequence_length}"
+        )
+    if not np.isfinite(probabilities).all():
+        raise RuntimeError("contact map contains non-finite values")
+
+    asymmetry = float(np.abs(probabilities - probabilities.T).max())
+    contact_map = (probabilities + probabilities.T) / 2.0
+    np.fill_diagonal(contact_map, 0.0)
+    binary = contact_map >= args.threshold
+    pairs = [
+        {
+            "i": int(i),
+            "j": int(j),
+            "probability": float(contact_map[i, j]),
+            "sequence": sequence[i] + sequence[j],
+        }
+        for i in range(sequence_length)
+        for j in range(i + 4, sequence_length)
+        if binary[i, j]
+    ]
+    pairs.sort(key=lambda item: item["probability"], reverse=True)
+
+    output_dir = Path(args.output_dir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    npy_path = output_dir / "contact_map.npy"
+    plot_path = output_dir / "contact_map.png"
+    json_path = output_dir / "contact_map.json"
+    np.save(npy_path, contact_map)
+
+    fig, ax = plt.subplots(figsize=(10, 10))
+    image = ax.imshow(
+        contact_map,
+        cmap="magma",
+        vmin=0.0,
+        vmax=1.0,
+        interpolation="nearest",
     )
+    ax.set_title("Predicted RNA Contact Map")
+    ax.set_xlabel("Nucleotide Position")
+    ax.set_ylabel("Nucleotide Position")
+    fig.colorbar(image, ax=ax, label="Contact Probability")
+    if sequence_length <= 80:
+        ticks = np.arange(sequence_length)
+        ax.set_xticks(ticks)
+        ax.set_yticks(ticks)
+        ax.set_xticklabels(list(sequence), fontsize=6)
+        ax.set_yticklabels(list(sequence), fontsize=6)
+    fig.tight_layout()
+    fig.savefig(plot_path, dpi=150)
+    plt.close(fig)
 
-    trainer = pl.Trainer(
-        max_epochs=config.run_config['max_epochs'],
-        logger=pl_logger,
-        callbacks=[checkpoint_callback],
-        accelerator=config.trainer_config.get('accelerator', 'cpu'),
-        devices=config.trainer_config.get('devices', 1),
-        log_every_n_steps=config.trainer_config.get('log_every_n_steps', 100),
-        gradient_clip_val=config.trainer_config.get('gradient_clip_val', 1.0)
-    )
+    result = {
+        "model": str(checkpoint_path),
+        "config": str(config_path),
+        "device": str(device),
+        "sequence": sequence,
+        "sequence_length": sequence_length,
+        "load": {
+            "strict": True,
+            "missing": list(load_result.missing_keys),
+            "unexpected": list(load_result.unexpected_keys),
+        },
+        "shape": list(contact_map.shape),
+        "probability_min": float(contact_map.min()),
+        "probability_max": float(contact_map.max()),
+        "probability_mean": float(contact_map.mean()),
+        "raw_asymmetry_max": asymmetry,
+        "threshold": args.threshold,
+        "predicted_pair_count": len(pairs),
+        "top_pairs": pairs[:50],
+        "artifacts": {
+            "npy": str(npy_path),
+            "plot": str(plot_path),
+            "json": str(json_path),
+        },
+    }
+    json_path.write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2))
+    return 0
 
-    # Start training
-    logger.info("Starting training...")
+
+def main() -> int:
+    args = build_parser().parse_args()
     try:
-        trainer.fit(model, train_loader, val_loader)
-        logger.info("Training completed successfully!")
-        logger.info(f"Best model saved to: {trainer.checkpoint_callback.best_model_path}")
-    except Exception as e:
-        logger.error(f"Training failed: {e}")
+        return run(args)
+    except Exception as exc:
+        print(f"contact-map prediction failed: {exc}", file=sys.stderr)
+        return 1
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
