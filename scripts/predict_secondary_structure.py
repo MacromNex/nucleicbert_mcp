@@ -17,9 +17,11 @@ Example:
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
+import hashlib
 import json
 import logging
 import os
+import pickle
 import sys
 import pandas as pd
 import numpy as np
@@ -73,9 +75,54 @@ DEFAULT_CONFIG = {
     "tokenizer_file": "examples/data/noncoding_seqs.json"
 }
 
+OFFICIAL_SECSTR_SHA256 = (
+    "90b9af474693db3879830a455f4c25662d672dc0f4e9cdc61b90055e9b6d5e07"
+)
+
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
 # ==============================================================================
+def file_sha256(path: Union[str, Path]) -> str:
+    """Return a streaming SHA-256 digest for a checkpoint file."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for piece in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
+def load_secstr_state_dict(model_file: Union[str, Path]) -> Dict[str, Any]:
+    """Load a structure checkpoint while keeping safe loading as the default."""
+    try:
+        checkpoint = torch.load(
+            model_file, map_location="cpu", weights_only=True
+        )
+    except pickle.UnpicklingError as exc:
+        actual_sha256 = file_sha256(model_file)
+        if actual_sha256 != OFFICIAL_SECSTR_SHA256:
+            raise RuntimeError(
+                "Checkpoint requires unsafe deserialization and its SHA-256 "
+                f"does not match the pinned official secstr.ckpt: {actual_sha256}"
+            ) from exc
+        try:
+            checkpoint = torch.load(
+                model_file,
+                map_location="cpu",
+                weights_only=False,
+                mmap=True,
+            )
+        except RuntimeError:
+            checkpoint = torch.load(
+                model_file, map_location="cpu", weights_only=False
+            )
+
+    if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+        return checkpoint["state_dict"]
+    if isinstance(checkpoint, dict):
+        return checkpoint
+    raise ValueError("Structure checkpoint must contain a state dictionary")
+
+
 def load_secstr_data(data_file: Union[str, Path]) -> pd.DataFrame:
     """Load secondary structure data from CSV."""
     data_file = Path(data_file)
@@ -200,6 +247,16 @@ def get_repo_modules():
             f"Unable to import SecondaryStructure2DPredictor from {repo_path}"
         ) from exc
 
+
+def get_secstr_pair_filter():
+    """Load the canonical-pair filter from the read-only upstream checkout."""
+    repo_path = resolve_upstream_repo()
+    sys.path.insert(0, str(repo_path))
+    from nucleicbert.downstream.secstrmodule import prob_mat_to_sec_struct
+
+    return prob_mat_to_sec_struct
+
+
 def create_minimal_secstr_module():
     """Create minimal secondary structure prediction module."""
     class MinimalSecStrModule(pl.LightningModule):
@@ -261,6 +318,32 @@ def predict_single_structure(model, sequence, tokenizer, max_length=600):
         max_length=max_length,
         return_tensors='pt'
     )
+
+    is_official_predictor = (
+        callable(getattr(model, "model", None))
+        and hasattr(model, "threshold")
+        and hasattr(model, "bert")
+    )
+    if is_official_predictor:
+        model.eval()
+        with torch.no_grad():
+            logits = model.model(encoding["input_ids"])
+            probabilities = torch.sigmoid(logits).cpu().numpy()
+        actual_length = int(
+            encoding["attention_mask"][0, 1:-1].sum().item()
+        )
+        actual_length = min(
+            actual_length, len(sequence), probabilities.shape[-1]
+        )
+        pair_filter = get_secstr_pair_filter()
+        matrix = pair_filter(
+            probabilities[0, :actual_length, :actual_length],
+            sequence[:actual_length],
+            threshold=float(model.threshold),
+            allow_nc_pairs=False,
+            allow_sharp_loops=False,
+        )
+        return pair_matrix_to_dot_bracket(matrix)
 
     if hasattr(model, 'predict'):
         matrix = model.predict(
@@ -364,14 +447,8 @@ def run_predict_secondary_structure(
                     tokenizer=tokenizer
                 )
 
-            # Load weights
-            checkpoint = torch.load(
-                model_file, map_location='cpu', weights_only=True
-            )
-            if 'state_dict' in checkpoint:
-                state_dict = checkpoint['state_dict']
-            else:
-                state_dict = checkpoint
+            # Load weights through the pinned safe-loading compatibility path.
+            state_dict = load_secstr_state_dict(model_file)
             model.load_state_dict(state_dict, strict=True)
 
             structure = predict_single_structure(model, predict_sequence, tokenizer)

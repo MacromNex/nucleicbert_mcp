@@ -1,12 +1,15 @@
 import csv
 import importlib
 import json
+import pickle
+import re
 import sys
 from pathlib import Path
 
 import pytest
 import numpy as np
 import pandas as pd
+import torch
 
 from lib.model_config import NUCLEICBERT_MODEL_CONFIG
 from predict_secondary_structure import (
@@ -18,6 +21,9 @@ from pretrain_model import SimpleRNADataset
 
 
 PROJECT = Path(__file__).parents[1]
+OFFICIAL_SECSTR_SHA256 = (
+    "90b9af474693db3879830a455f4c25662d672dc0f4e9cdc61b90055e9b6d5e07"
+)
 
 
 @pytest.mark.parametrize("value", ["AUGC123", "AUGC-T", "AUGC X"])
@@ -212,6 +218,122 @@ def test_single_structure_prediction_does_not_pad_to_training_length():
     )
 
     assert observed["shape"] == (1, 6)
+
+
+def test_official_secstr_checkpoint_uses_hash_pinned_trusted_fallback(
+    tmp_path, monkeypatch
+):
+    module = importlib.import_module("predict_secondary_structure")
+    checkpoint = tmp_path / "secstr.ckpt"
+    checkpoint.write_bytes(b"checkpoint")
+    calls = []
+
+    def fake_torch_load(path, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise pickle.UnpicklingError("unsupported tokenizer global")
+        return {"state_dict": {"weight": 1}, "hyper_parameters": {}}
+
+    monkeypatch.setattr(module.torch, "load", fake_torch_load)
+    monkeypatch.setattr(
+        module, "file_sha256", lambda path: OFFICIAL_SECSTR_SHA256
+    )
+
+    state_dict = module.load_secstr_state_dict(checkpoint)
+
+    assert state_dict == {"weight": 1}
+    assert calls[0]["weights_only"] is True
+    assert calls[1]["weights_only"] is False
+    assert calls[1]["mmap"] is True
+
+
+def test_official_secstr_checkpoint_rejects_unpinned_trusted_fallback(
+    tmp_path, monkeypatch
+):
+    module = importlib.import_module("predict_secondary_structure")
+    checkpoint = tmp_path / "untrusted.ckpt"
+    checkpoint.write_bytes(b"checkpoint")
+    calls = []
+
+    def fake_torch_load(path, **kwargs):
+        calls.append(kwargs)
+        raise pickle.UnpicklingError("unsupported tokenizer global")
+
+    monkeypatch.setattr(module.torch, "load", fake_torch_load)
+    monkeypatch.setattr(module, "file_sha256", lambda path: "0" * 64)
+
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        module.load_secstr_state_dict(checkpoint)
+
+    assert calls == [{"map_location": "cpu", "weights_only": True}]
+
+
+def test_official_secstr_predictor_uses_inner_model_and_real_sequence():
+    class OfficialStylePredictor:
+        threshold = 0.5
+        bert = object()
+
+        def model(self, input_ids):
+            logits = np.full((1, 5, 5), -20.0, dtype=np.float32)
+            logits[0, 0, 4] = 20.0
+            logits[0, 4, 0] = 20.0
+            return torch.from_numpy(logits)
+
+        def eval(self):
+            return self
+
+        def predict(self, input_ids, attention_mask):
+            raise AssertionError("broken upstream predict path must not run")
+
+    structure = predict_single_structure(
+        OfficialStylePredictor(),
+        "AUGGU",
+        load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json"),
+    )
+
+    assert structure == "(...)"
+
+
+def test_official_secstr_prediction_disables_dropout():
+    class OfficialStylePredictor:
+        threshold = 0.5
+        bert = object()
+
+        def __init__(self):
+            self.eval_called = False
+
+        def eval(self):
+            self.eval_called = True
+            return self
+
+        def model(self, input_ids):
+            return torch.full((1, 5, 5), -20.0)
+
+    model = OfficialStylePredictor()
+    predict_single_structure(
+        model,
+        "AUGGU",
+        load_tokenizer(PROJECT / "examples/data/noncoding_seqs.json"),
+    )
+
+    assert model.eval_called is True
+
+
+def test_readme_secondary_structure_example_lengths_match():
+    readme = (PROJECT / "README.md").read_text()
+    example = re.search(
+        r"### Example 3: Structure Prediction Workflow.*?(?=### Example 4:)",
+        readme,
+        re.DOTALL,
+    ).group(0)
+    sequence = re.search(
+        r"--sequence\s+([AUGC]+)", example
+    ).group(1)
+    structure = re.search(
+        r"Dot-bracket structure notation:\s+`([.()]+)`", example
+    ).group(1)
+
+    assert len(structure) == len(sequence)
 
 
 def test_pretraining_dataset_matches_upstream_tuple_contract():
