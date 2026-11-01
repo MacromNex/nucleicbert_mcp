@@ -205,38 +205,46 @@ class NucleicBERTInference:
             except Exception as e:
                 return []
 
-    def analyze_sequence(self, sequence: str) -> Dict[str, Any]:
-        """Perform comprehensive sequence analysis."""
+    def analyze_sequence(
+        self,
+        sequence: str,
+        include_embeddings: bool = True,
+        include_attention: bool = True,
+        include_composition: bool = True,
+    ) -> Dict[str, Any]:
+        """Perform requested sequence analyses."""
         results = {
             'sequence': sequence,
             'length': len(sequence),
-            'composition': get_nucleotide_composition(sequence),
         }
 
-        # Get embeddings
-        try:
-            embeddings = self.get_embeddings(sequence)
-            if embeddings is not None:
-                results['embeddings'] = {
-                    'shape': embeddings.shape,
-                    'mean': float(np.mean(embeddings)),
-                    'std': float(np.std(embeddings)),
-                    'norm': float(np.linalg.norm(embeddings))
-                }
-        except Exception as e:
-            results['embeddings'] = {'error': str(e)}
+        if include_composition:
+            results['composition'] = get_nucleotide_composition(sequence)
 
-        # Get attention weights
-        try:
-            attention = self.get_attention_weights(sequence)
-            if attention is not None:
-                results['attention'] = {
-                    'shape': attention.shape,
-                    'max_attention': float(np.max(attention)),
-                    'mean_attention': float(np.mean(attention))
-                }
-        except Exception as e:
-            results['attention'] = {'error': str(e)}
+        if include_embeddings:
+            try:
+                embeddings = self.get_embeddings(sequence)
+                if embeddings is not None:
+                    results['embeddings'] = {
+                        'shape': embeddings.shape,
+                        'mean': float(np.mean(embeddings)),
+                        'std': float(np.std(embeddings)),
+                        'norm': float(np.linalg.norm(embeddings))
+                    }
+            except Exception as e:
+                results['embeddings'] = {'error': str(e)}
+
+        if include_attention:
+            try:
+                attention = self.get_attention_weights(sequence)
+                if attention is not None:
+                    results['attention'] = {
+                        'shape': attention.shape,
+                        'max_attention': float(np.max(attention)),
+                        'mean_attention': float(np.mean(attention))
+                    }
+            except Exception as e:
+                results['attention'] = {'error': str(e)}
 
         return results
 
@@ -272,6 +280,9 @@ def run_general_inference(
     sequence_file: Optional[Union[str, Path]] = None,
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    include_embeddings: bool = True,
+    include_attention: bool = True,
+    include_composition: bool = True,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -331,7 +342,12 @@ def run_general_inference(
     results = []
     for i, seq in enumerate(sequences):
         logger.info(f"Analyzing sequence {i+1}: {seq[:50]}...")
-        analysis = inference.analyze_sequence(seq)
+        analysis = inference.analyze_sequence(
+            seq,
+            include_embeddings=include_embeddings,
+            include_attention=include_attention,
+            include_composition=include_composition,
+        )
         results.append(analysis)
 
     # Save results if requested
@@ -349,7 +365,10 @@ def run_general_inference(
         "metadata": {
             "model_file": str(model_file),
             "config": config,
-            "num_sequences": len(sequences)
+            "num_sequences": len(sequences),
+            "include_embeddings": include_embeddings,
+            "include_attention": include_attention,
+            "include_composition": include_composition,
         }
     }
 
