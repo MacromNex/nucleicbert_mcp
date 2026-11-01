@@ -1,0 +1,17 @@
+{
+  "model_config": {
+    "max_length": 256
+  },
+  "run_config": {
+    "batch_size": 1,
+    "max_epochs": 1,
+    "num_workers": 0,
+    "data_split_ratio": 0.8
+  },
+  "trainer_config": {
+    "accelerator": "cuda",
+    "devices": 1,
+    "log_every_n_steps": 1,
+    "gradient_clip_val": 1.0
+  }
+}

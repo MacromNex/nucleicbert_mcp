@@ -321,19 +321,26 @@ def test_official_secstr_prediction_disables_dropout():
 
 def test_readme_secondary_structure_example_lengths_match():
     readme = (PROJECT / "README.md").read_text()
-    example = re.search(
-        r"### Example 3: Structure Prediction Workflow.*?(?=### Example 4:)",
-        readme,
-        re.DOTALL,
-    ).group(0)
-    sequence = re.search(
-        r"--sequence\s+([AUGC]+)", example
-    ).group(1)
-    structure = re.search(
-        r"Dot-bracket structure notation:\s+`([.()]+)`", example
-    ).group(1)
+    blocks = re.findall(r"```bash\n(.*?)```", readme, re.DOTALL)
+    prediction_blocks = [
+        block
+        for block in blocks
+        if "predict_secondary_structure.py" in block
+        and "--predict" in block
+    ]
+    pairs = []
+    for block in prediction_blocks:
+        sequences = re.findall(
+            r"--(?:input|predict)\s+([ACGTU]+)", block
+        )
+        if len(sequences) == 2:
+            pairs.append(sequences)
 
-    assert len(structure) == len(sequence)
+    assert pairs
+    assert all(
+        input_sequence == predicted_sequence
+        for input_sequence, predicted_sequence in pairs
+    )
 
 
 def test_pretraining_dataset_matches_upstream_tuple_contract():
