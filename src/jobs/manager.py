@@ -2,12 +2,14 @@
 
 import json
 import os
+import queue
 import re
 import signal
 import subprocess
 import sys
 import threading
 import uuid
+from collections import deque
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -35,6 +37,10 @@ class JobManager:
         self,
         jobs_dir: Path = None,
         output_root: Path = None,
+        max_running_jobs: int = None,
+        max_active_jobs: int = None,
+        job_timeout_seconds: float = None,
+        max_log_lines: int = None,
     ):
         self.jobs_dir = Path(
             jobs_dir or Path(__file__).parent.parent.parent / "jobs"
@@ -44,8 +50,33 @@ class JobManager:
             output_root
             or os.environ.get("NUCLEICBERT_OUTPUT_ROOT", str(MCP_ROOT.parent.parent))
         ).resolve()
+        self.max_running_jobs = int(
+            max_running_jobs
+            or os.environ.get("NUCLEICBERT_MAX_RUNNING_JOBS", "4")
+        )
+        self.max_active_jobs = int(
+            max_active_jobs
+            or os.environ.get("NUCLEICBERT_MAX_ACTIVE_JOBS", "32")
+        )
+        self.job_timeout_seconds = float(
+            job_timeout_seconds
+            or os.environ.get("NUCLEICBERT_JOB_TIMEOUT_SECONDS", "7200")
+        )
+        self.max_log_lines = int(
+            max_log_lines
+            or os.environ.get("NUCLEICBERT_MAX_LOG_LINES", "10000")
+        )
+        if min(
+            self.max_running_jobs,
+            self.max_active_jobs,
+            self.max_log_lines,
+        ) < 1 or self.job_timeout_seconds <= 0:
+            raise ValueError("job resource limits must be positive")
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._lock = threading.RLock()
+        self._active_job_ids: set[str] = set()
+        self._work_queue: queue.Queue[str] = queue.Queue()
+        self._workers: list[threading.Thread] = []
         self._reconcile_orphaned_jobs()
 
     def submit_job(
@@ -64,33 +95,51 @@ class JobManager:
         if result_kind not in {"json", "checkpoint"}:
             raise ValueError(f"Unsupported result kind: {result_kind}")
 
-        job_id = self._new_job_id()
-        job_dir = self._job_dir(job_id)
-        job_dir.mkdir(parents=True, exist_ok=False)
+        with self._lock:
+            if len(self._active_job_ids) >= self.max_active_jobs:
+                return {
+                    "status": "rejected",
+                    "error": (
+                        f"Maximum active jobs ({self.max_active_jobs}) reached"
+                    ),
+                }
+            job_id = self._new_job_id()
+            self._active_job_ids.add(job_id)
 
-        output_base = Path(output_dir).resolve() if output_dir else job_dir
-        if output_dir:
-            output_base = output_base / job_id
-        output_path = self._validate_output_path(output_base / output_name)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            job_dir = self._job_dir(job_id)
+            job_dir.mkdir(parents=True, exist_ok=False)
 
-        metadata = {
-            "job_id": job_id,
-            "job_name": job_name or f"job_{job_id}",
-            "script": str(script_path),
-            "args": args,
-            "status": JobStatus.PENDING.value,
-            "submitted_at": datetime.now().isoformat(),
-            "started_at": None,
-            "completed_at": None,
-            "error": None,
-            "pid": None,
-            "interpreter": sys.executable,
-            "output_file": str(output_path),
-            "result_kind": result_kind,
-        }
-        self._save_metadata(job_id, metadata)
-        self._start_job(job_id, script_path, args, output_path, result_kind)
+            output_base = Path(output_dir).resolve() if output_dir else job_dir
+            if output_dir:
+                output_base = output_base / job_id
+            output_path = self._validate_output_path(output_base / output_name)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+
+            metadata = {
+                "job_id": job_id,
+                "job_name": job_name or f"job_{job_id}",
+                "script": str(script_path),
+                "args": args,
+                "status": JobStatus.PENDING.value,
+                "submitted_at": datetime.now().isoformat(),
+                "started_at": None,
+                "completed_at": None,
+                "error": None,
+                "pid": None,
+                "interpreter": sys.executable,
+                "output_file": str(output_path),
+                "result_kind": result_kind,
+                "timeout_seconds": self.job_timeout_seconds,
+            }
+            self._save_metadata(job_id, metadata)
+            with self._lock:
+                self._ensure_workers_locked()
+            self._work_queue.put(job_id)
+        except Exception:
+            with self._lock:
+                self._active_job_ids.discard(job_id)
+            raise
 
         return {
             "status": "submitted",
@@ -104,15 +153,30 @@ class JobManager:
             if not (self.jobs_dir / job_id).exists():
                 return job_id
 
-    def _start_job(
-        self,
-        job_id: str,
-        script_path: Path,
-        args: Dict[str, Any],
-        output_path: Path,
-        result_kind: str,
-    ) -> None:
-        def run_job():
+    def _ensure_workers_locked(self) -> None:
+        while len(self._workers) < self.max_running_jobs:
+            index = len(self._workers)
+            worker = threading.Thread(
+                target=self._worker_loop,
+                name=f"nucleicbert-job-worker-{index}",
+                daemon=True,
+            )
+            worker.start()
+            self._workers.append(worker)
+
+    def _worker_loop(self) -> None:
+        while True:
+            job_id = self._work_queue.get()
+            try:
+                self._run_job(job_id)
+            finally:
+                self._work_queue.task_done()
+
+    def _run_job(self, job_id: str) -> None:
+        try:
+            metadata = self._load_metadata(job_id)
+            if not metadata or metadata.get("status") == JobStatus.CANCELLED.value:
+                return
             with self._lock:
                 metadata = self._load_metadata(job_id)
                 if not metadata or metadata.get("status") == JobStatus.CANCELLED.value:
@@ -121,6 +185,13 @@ class JobManager:
                 metadata["started_at"] = datetime.now().isoformat()
                 self._save_metadata(job_id, metadata)
 
+            script_path = Path(metadata["script"])
+            args = metadata["args"]
+            output_path = Path(metadata["output_file"])
+            result_kind = metadata["result_kind"]
+            timeout_seconds = float(
+                metadata.get("timeout_seconds", self.job_timeout_seconds)
+            )
             try:
                 cmd = [sys.executable, str(script_path)]
                 for key, value in args.items():
@@ -157,9 +228,24 @@ class JobManager:
                             os.killpg(process.pid, signal.SIGTERM)
                         except ProcessLookupError:
                             pass
-                    process.wait()
+                    try:
+                        process.wait(timeout=timeout_seconds)
+                    except subprocess.TimeoutExpired:
+                        self._terminate_process_group(process)
+                        self._finish_job(
+                            job_id,
+                            process.returncode,
+                            output_path,
+                            result_kind,
+                            error_override=(
+                                f"Job timed out after {timeout_seconds:g} seconds"
+                            ),
+                        )
+                        return
 
-                self._finish_job(job_id, process.returncode, output_path, result_kind)
+                self._finish_job(
+                    job_id, process.returncode, output_path, result_kind
+                )
             except Exception as exc:
                 with self._lock:
                     metadata = self._load_metadata(job_id)
@@ -169,9 +255,24 @@ class JobManager:
                         metadata["completed_at"] = datetime.now().isoformat()
                         self._save_metadata(job_id, metadata)
                     self._running_jobs.pop(job_id, None)
+        finally:
+            with self._lock:
+                self._active_job_ids.discard(job_id)
 
-        thread = threading.Thread(target=run_job, daemon=True)
-        thread.start()
+    @staticmethod
+    def _terminate_process_group(process: subprocess.Popen) -> None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
 
     def _finish_job(
         self,
@@ -179,6 +280,7 @@ class JobManager:
         returncode: int,
         output_path: Path,
         result_kind: str,
+        error_override: str = None,
     ) -> None:
         with self._lock:
             metadata = self._load_metadata(job_id)
@@ -187,12 +289,13 @@ class JobManager:
                 JobStatus.FAILED.value,
             }:
                 self._running_jobs.pop(job_id, None)
+                self._active_job_ids.discard(job_id)
                 return
 
-            error = None
-            if returncode != 0:
+            error = error_override
+            if error is None and returncode != 0:
                 error = f"Process exited with code {returncode}"
-            else:
+            if error is None:
                 error = self._artifact_error(output_path, result_kind)
 
             metadata["status"] = (
@@ -202,6 +305,7 @@ class JobManager:
             metadata["completed_at"] = datetime.now().isoformat()
             self._save_metadata(job_id, metadata)
             self._running_jobs.pop(job_id, None)
+            self._active_job_ids.discard(job_id)
 
     @staticmethod
     def _artifact_error(path: Path, result_kind: str) -> Optional[str]:
@@ -274,13 +378,22 @@ class JobManager:
         if not log_file.exists():
             return {"status": "error", "error": f"Log not found for job {job_id}"}
         try:
+            requested_lines = tail if tail > 0 else self.max_log_lines
+            line_limit = min(requested_lines, self.max_log_lines)
+            selected_lines = deque(maxlen=line_limit)
+            total_lines = 0
             with open(log_file) as handle:
-                lines = handle.readlines()
+                for line in handle:
+                    selected_lines.append(line)
+                    total_lines += 1
             return {
                 "status": "success",
                 "job_id": job_id,
-                "log_lines": lines[-tail:] if tail else lines,
-                "total_lines": len(lines),
+                "log_lines": list(selected_lines),
+                "total_lines": total_lines,
+                "returned_lines": len(selected_lines),
+                "truncated": total_lines > len(selected_lines),
+                "max_lines": self.max_log_lines,
             }
         except Exception as exc:
             return {"status": "error", "error": f"Failed to read log: {exc}"}
@@ -305,9 +418,12 @@ class JobManager:
                     "error": f"Job {job_id} is {metadata['status']}, cannot cancel",
                 }
 
+            was_pending = metadata["status"] == JobStatus.PENDING.value
             metadata["status"] = JobStatus.CANCELLED.value
             metadata["completed_at"] = datetime.now().isoformat()
             self._save_metadata(job_id, metadata)
+            if was_pending:
+                self._active_job_ids.discard(job_id)
 
             process = self._running_jobs.get(job_id)
             if process and process.poll() is None:

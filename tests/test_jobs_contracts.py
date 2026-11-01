@@ -216,3 +216,94 @@ def test_submit_tool_argument_contracts(monkeypatch):
     assert structure["result_kind"] == "checkpoint"
     assert pretrain["output_name"] == "model.ckpt"
     assert pretrain["result_kind"] == "checkpoint"
+
+
+def test_job_manager_bounds_running_processes(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUCLEICBERT_OUTPUT_ROOT", str(tmp_path))
+    monkeypatch.setenv("NUCLEICBERT_MAX_RUNNING_JOBS", "2")
+    script = tmp_path / "bounded.py"
+    script.write_text(
+        "import argparse,json,time\n"
+        "p=argparse.ArgumentParser(); p.add_argument('--output',required=True); a=p.parse_args()\n"
+        "time.sleep(1.2)\n"
+        "json.dump({'ok':True},open(a.output,'w'))\n"
+    )
+    manager = JobManager(tmp_path / "jobs")
+    submitted = [
+        manager.submit_job(str(script), {}, job_name=f"bounded-{index}")
+        for index in range(3)
+    ]
+    submitted = [item for item in submitted if item.get("status") == "submitted"]
+    max_running = 0
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with manager._lock:
+            max_running = max(max_running, len(manager._running_jobs))
+        statuses = [
+            manager.get_job_status(item["job_id"])["status"]
+            for item in submitted
+        ]
+        if all(status in {"completed", "failed", "cancelled"} for status in statuses):
+            break
+        time.sleep(0.05)
+
+    assert len(submitted) == 3
+    assert max_running == 2
+
+
+def test_job_manager_rejects_excess_active_jobs(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUCLEICBERT_OUTPUT_ROOT", str(tmp_path))
+    monkeypatch.setenv("NUCLEICBERT_MAX_RUNNING_JOBS", "1")
+    monkeypatch.setenv("NUCLEICBERT_MAX_ACTIVE_JOBS", "2")
+    script = tmp_path / "active.py"
+    script.write_text("import time\ntime.sleep(30)\n")
+    manager = JobManager(tmp_path / "jobs")
+
+    first = manager.submit_job(str(script), {}, job_name="active-1")
+    second = manager.submit_job(str(script), {}, job_name="active-2")
+    rejected = manager.submit_job(str(script), {}, job_name="active-3")
+    try:
+        assert first["status"] == "submitted"
+        assert second["status"] == "submitted"
+        assert rejected["status"] == "rejected"
+        assert "active" in rejected["error"].lower()
+    finally:
+        for item in (first, second, rejected):
+            if item.get("status") == "submitted":
+                manager.cancel_job(item["job_id"])
+        time.sleep(0.5)
+
+
+def test_job_manager_times_out_stuck_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUCLEICBERT_OUTPUT_ROOT", str(tmp_path))
+    monkeypatch.setenv("NUCLEICBERT_JOB_TIMEOUT_SECONDS", "0.5")
+    script = tmp_path / "stuck.py"
+    script.write_text("import time\ntime.sleep(30)\n")
+    manager = JobManager(tmp_path / "jobs")
+    submitted = manager.submit_job(str(script), {}, job_name="timeout")
+
+    status = _wait_for_status(
+        manager, submitted["job_id"], {"failed"}, timeout=5
+    )
+
+    assert status["status"] == "failed"
+    assert "timed out" in status["error"].lower()
+
+
+def test_job_log_read_is_bounded(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUCLEICBERT_MAX_LOG_LINES", "100")
+    jobs_dir = tmp_path / "jobs"
+    job_dir = jobs_dir / "deadbeef"
+    job_dir.mkdir(parents=True)
+    (job_dir / "job.log").write_text(
+        "".join(f"line-{index}\n" for index in range(500))
+    )
+    manager = JobManager(jobs_dir)
+
+    result = manager.get_job_log("deadbeef", tail=0)
+
+    assert result["status"] == "success"
+    assert result["total_lines"] == 500
+    assert len(result["log_lines"]) == 100
+    assert result["truncated"] is True
+    assert result["log_lines"][0] == "line-400\n"
