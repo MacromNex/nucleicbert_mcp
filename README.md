@@ -167,7 +167,6 @@ python scripts/pretrain_model.py \
 ```bash
 python scripts/predict_secondary_structure.py \
   --input examples/data/secstr_data.csv \
-  --predict GCGCAAAAGCGC \
   --output results/secstr-fixture.ckpt \
   --config configs/secstr_fixture_gpu.json \
   --epochs 1 --batch_size 1

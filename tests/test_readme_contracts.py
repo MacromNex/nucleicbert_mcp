@@ -28,6 +28,9 @@ def test_readme_secstr_commands_use_current_cli():
     for block in matching:
         if "--dry_run" in block or "--help" in block:
             continue
+        if "--epochs" in block:
+            assert "--predict" not in block
+            continue
         assert "--predict" in block
         assert "--input" in block
         assert "--sequence " not in block

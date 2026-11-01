@@ -605,6 +605,8 @@ def main():
     parser.add_argument('--dry_run', action='store_true', help='Setup only, no training')
 
     args = parser.parse_args()
+    if args.predict and not args.model:
+        parser.error("--model is required with --predict")
 
     # Load config if provided
     config = None

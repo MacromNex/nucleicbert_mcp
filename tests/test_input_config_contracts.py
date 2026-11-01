@@ -150,6 +150,31 @@ def test_structure_cli_override_preserves_nested_defaults(capsys, monkeypatch):
     assert merged["run_config"]["num_workers"] == 2
 
 
+def test_structure_cli_requires_model_for_prediction(monkeypatch):
+    module = importlib.import_module("predict_secondary_structure")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "predict_secondary_structure.py",
+            "--input",
+            "AUGC",
+            "--predict",
+            "AUGC",
+        ],
+    )
+    monkeypatch.setattr(
+        module,
+        "run_predict_secondary_structure",
+        lambda **kwargs: pytest.fail("training must not start without --model"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        module.main()
+
+    assert exc_info.value.code == 2
+
+
 def test_secondary_structure_fixtures_are_length_consistent():
     with open(PROJECT / "examples/data/secstr_data.csv") as handle:
         rows = list(csv.DictReader(handle))
