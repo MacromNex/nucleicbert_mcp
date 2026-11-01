@@ -405,7 +405,7 @@ Predict secondary structure for sequence GUCUAGGUAGUGGUUAGCAGGCUCAUGCUCCGUCGGCGU
 ```
 
 **Expected Output:**
-- Dot-bracket structure notation: `(((((((..((((........)))).(((((.......)))))....(((((.......)))))))))))).`
+- Dot-bracket structure notation: `.(((.(................................(.............)...................).)))..`
 - Base pair predictions with confidence scores
 - Structure summary statistics
 
