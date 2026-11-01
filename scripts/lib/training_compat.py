@@ -2,9 +2,40 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from pytorch_lightning.loggers import CSVLogger
+
+
+def _normalized_metric_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def metric_value(metrics, *names: str, default: float = 0.0) -> float:
+    """Read a Lightning metric by common snake_case or display-name aliases."""
+    aliases = {
+        "train_loss": {"train_loss", "training_loss"},
+        "val_loss": {"val_loss", "validation_loss"},
+        "val_accuracy": {
+            "val_accuracy",
+            "validation_accuracy",
+            "val_f1",
+            "validation_f1",
+        },
+        "val_f1": {"val_f1", "validation_f1"},
+    }
+    normalized = {
+        _normalized_metric_name(key): value for key, value in metrics.items()
+    }
+    for name in names:
+        candidates = aliases.get(
+            _normalized_metric_name(name), {_normalized_metric_name(name)}
+        )
+        for candidate in candidates:
+            if candidate in normalized:
+                return float(normalized[candidate])
+    return float(default)
 
 
 def patch_secstr_forward(predictor_class):

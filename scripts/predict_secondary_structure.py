@@ -39,7 +39,7 @@ from lib.model_config import (
     load_tokenizer,
     resolve_upstream_repo,
 )
-from lib.training_compat import patch_secstr_forward
+from lib.training_compat import metric_value, patch_secstr_forward
 from lib.utils import merge_configs
 
 # ==============================================================================
@@ -572,9 +572,12 @@ def run_predict_secondary_structure(
             "train_batches": len(train_loader),
             "val_batches": len(val_loader),
             "epochs": config['run_config']['max_epochs'],
-            "final_train_loss": trainer.logged_metrics.get('train_loss', 0),
-            "final_val_loss": trainer.logged_metrics.get('val_loss', 0),
-            "final_val_accuracy": trainer.logged_metrics.get('val_accuracy', 0)
+            "final_train_loss": metric_value(trainer.logged_metrics, "train_loss"),
+            "final_val_loss": metric_value(trainer.logged_metrics, "val_loss"),
+            "final_val_accuracy": metric_value(
+                trainer.logged_metrics, "val_accuracy", "val_f1"
+            ),
+            "final_val_f1": metric_value(trainer.logged_metrics, "val_f1")
         },
         "output_file": str(output_path) if output_path else None,
         "metadata": {

@@ -43,3 +43,18 @@ def test_compatible_csv_logger_writes_text_and_images(tmp_path):
 
     assert (Path(logger.log_dir) / "text" / "Outputs.csv").is_file()
     assert (Path(logger.log_dir) / "images" / "Confusion Matrix_0.png").is_file()
+
+
+def test_metric_value_normalizes_lightning_metric_names():
+    from lib.training_compat import metric_value
+
+    metrics = {
+        "Training Loss": torch.tensor(1.25),
+        "Validation Loss": 2.5,
+        "Validation F1": 0.75,
+    }
+
+    assert metric_value(metrics, "train_loss") == 1.25
+    assert metric_value(metrics, "val_loss") == 2.5
+    assert metric_value(metrics, "Validation F1") == 0.75
+    assert metric_value(metrics, "missing_metric", default=9.0) == 9.0

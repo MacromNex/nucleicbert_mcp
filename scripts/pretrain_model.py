@@ -36,7 +36,7 @@ from lib.model_config import (
     resolve_upstream_repo,
 )
 from lib.io import load_sequences
-from lib.training_compat import CompatibleCSVLogger
+from lib.training_compat import CompatibleCSVLogger, metric_value
 from lib.utils import merge_configs
 
 # ==============================================================================
@@ -321,8 +321,8 @@ def run_pretrain_model(
             "train_batches": len(train_loader),
             "val_batches": len(val_loader),
             "epochs": config['run_config']['max_epochs'],
-            "final_train_loss": trainer.logged_metrics.get('train_loss', 0),
-            "final_val_loss": trainer.logged_metrics.get('val_loss', 0)
+            "final_train_loss": metric_value(trainer.logged_metrics, "train_loss"),
+            "final_val_loss": metric_value(trainer.logged_metrics, "val_loss")
         },
         "output_file": str(output_path) if output_path else None,
         "metadata": {
