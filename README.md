@@ -4,6 +4,29 @@ Local RNA analysis and fine-tuning tools built on the official
 [KIT-MBS/NucleicBERT](https://github.com/KIT-MBS/NucleicBERT) implementation,
 plus an MCP server for Claude Code and Gemini CLI.
 
+## Quick Start with Docker
+
+### Approach 1: Pull Pre-built Image from GitHub
+```bash
+docker pull ghcr.io/macromnex/nucleicbert_mcp:latest
+claude mcp add nucleicbert -- docker run -i --rm --user `id -u`:`id -g` -v `pwd`:`pwd` ghcr.io/macromnex/nucleicbert_mcp:latest
+```
+
+### Approach 2: Build Docker Image Locally
+```bash
+git clone https://github.com/MacromNex/nucleicbert_mcp.git
+cd nucleicbert_mcp
+docker build -t nucleicbert_mcp:latest .
+claude mcp add nucleicbert -- docker run -i --rm --user `id -u`:`id -g` -v `pwd`:`pwd` nucleicbert_mcp:latest
+```
+
+**Note:** Run from your project directory; `` `pwd` `` is mounted so the server can read your inputs and write outputs.
+Use absolute paths under that directory for input and output files.
+
+**Model checkpoints are not bundled.** Every model tool takes a `model_file` argument. Download the NucleicBERT
+weights from [Zenodo](https://doi.org/10.5281/zenodo.16989562), put them under your project directory, and pass the
+absolute path. The image runs on CPU (all scripts use `device: cpu`), so no GPU flags are needed.
+
 ## Features
 
 - Masked-language-model inference with the official pretrained checkpoint.

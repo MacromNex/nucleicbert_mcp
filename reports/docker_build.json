@@ -1,0 +1,30 @@
+{
+  "mcp_name": "nucleicbert_mcp",
+  "image": "nucleicbert_mcp:latest",
+  "image_size": "2.89GB",
+  "gpu": false,
+  "docker_args": [],
+  "docker_volumes": [],
+  "weights_baked": [],
+  "weights_note": "No default weights to bake: every model tool takes a user-supplied model_file. Pretrained NucleicBERT weights are on Zenodo (doi:10.5281/zenodo.16989562), which returned 403 (rate-limited) from the build host. Users download them and pass a path under the mounted pwd.",
+  "smoke_test": {
+    "initialize": "pass",
+    "tools_list": 13,
+    "sync_call": {"tool": "validate_rna_sequence", "result": "pass",
+                  "evidence": "{\"status\": \"success\", \"valid\": true, \"sequence\": \"GGGGAAAACCCCUUUAGC\", \"length\": 18, \"composition\": {\"A\": {\"count\": 5, ...}}}"},
+    "async_job": {"tool": "submit_pretrain_model", "result": "fail",
+                  "note": "Job status reports 'completed', but the script failed internally with KeyError 'mask_lm_prob' and exited 0 (see known_issues)."}
+  },
+  "known_issues": [
+    "scripts/general_inference.py:102 and scripts/saliency_analysis.py:92: BERT(NB_CONFIG) passes the dict positionally instead of BERT(**NB_CONFIG) -> TypeError in nn.Embedding 'empty() received an invalid combination of arguments'. analyze_rna_sequence, generate_saliency_map and submit_batch_analysis always fail. Only ImportError is caught, so there is no fallback.",
+    "src/server.py:247: predict_structure_single calls run_predict_secondary_structure() without the required positional 'input_file' -> TypeError. The tool always fails.",
+    "scripts/pretrain_model.py:242 and scripts/predict_secondary_structure.py:269: config = {**DEFAULT_CONFIG, **config, **kwargs} is a shallow merge, so the --epochs/--batch_size CLI overrides replace the whole run_config. This gives KeyError 'mask_lm_prob' (pretrain) or 'data_split_ratio' (secstr). Both submit_* training tools fail.",
+    "scripts/pretrain_model.py main(): exceptions are printed and the process exits 0, so the job manager marks failed jobs as 'completed'.",
+    "scripts/pretrain_model.py: the repo PreTrainingModule rejects the script's model_config (BERT.__init__() got an unexpected keyword argument 'intermediate_size') and falls back to a plain HF BertForMaskedLM. Even with a full config file, training then fails: 'Asking to pad but the tokenizer does not have a padding token' (PreTrainedTokenizerFast is built without pad_token).",
+    "scripts/predict_secondary_structure.py: with a full config file, model creation fails with KeyError 'lr'.",
+    "submit_train_structure_model passes --output_dir, but predict_secondary_structure.py has no such argument (argparse error) when output_dir is given.",
+    "Local env/ is broken: python-dateutil is missing, so pandas/matplotlib imports fail (ModuleNotFoundError: dateutil). The image installs a consistent stack; every repo module (nucleicbert.models.bert, pretrain.pretrainingmodule, downstream.secstrmodule) imports cleanly in the image.",
+    "Docker: PyTorch Lightning writes lightning_logs/ into the cwd (/app), so /app and /app/lightning_logs are made world-writable."
+  ],
+  "status": "partial"
+}
